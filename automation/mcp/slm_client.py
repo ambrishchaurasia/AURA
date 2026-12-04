@@ -228,7 +228,7 @@ def _refine_explorer_step(task, wanted, key, params, catalog):
     return key, params
 
 
-async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=None):
+async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=None, clarify=None):
     """Runs `task` one action per step; returns [{"call", "status", "details"}].
 
     `call_tool(name, arguments) -> str` is the only link to the MCP server.
@@ -273,6 +273,21 @@ async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=No
             context = (data.get("data") or {}).get("answer_context")
             if status == "success" and context:
                 details = reply_llm(answer_prompt(task, context), ANSWER_SCHEMA)["answer"]
+            elif status == "needs_clarification" and clarify is not None:
+                from automation.agents.explorer_search import resolve_choice
+                options = (data.get("data") or {}).get("options") or []
+                answer = clarify(details, options)
+                picked = resolve_choice(answer, options)
+                if not picked:
+                    done.append({"call": call, "status": "skipped", "details": "skipped: user cancelled"})
+                    break
+                follow_params = {"filename": picked["path"]}
+                call = f"{agent}.open_item {json.dumps(follow_params)}"
+                result = await call_tool("aura_execute_action", {"agent_name": agent, "action_name": "open_item",
+                                                                 "params_json": json.dumps(follow_params)})
+                follow = json.loads(result)
+                status = follow.get("status", "success")
+                details = str(follow.get("details") or "")
         except (ValueError, AttributeError):  # the server's plain-text errors
             status, details = ("failure" if result.startswith("Error") else "success"), " ".join(result.split())
         done.append({"call": call, "status": status, "details": details})
@@ -305,7 +320,13 @@ async def main():
     args = parser.parse_args()
 
     async with connect() as call_tool:
-        done = await run(args.task, call_tool, functools.partial(ask, model=args.model), max_steps=args.max_steps)
+        done = await run(
+            args.task,
+            call_tool,
+            functools.partial(ask, model=args.model),
+            max_steps=args.max_steps,
+            clarify=lambda question, options: input(f"{question} "),
+        )
     print("\n".join(f"{step['call']} -> {step['status']}: {step['details']}" for step in done) or "No steps taken.")
 
 

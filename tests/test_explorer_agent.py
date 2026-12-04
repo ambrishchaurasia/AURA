@@ -153,3 +153,86 @@ def test_simple_planner_routes_partial_media_and_folder():
     assert plan[1]["agent"] == "explorer" and plan[1]["action"] == "open_item"
     assert plan[1]["params"]["filename"].lower() in ("goa", "goa photo")
     assert plan[1]["params"]["path"].lower() == "pictures"
+
+
+def test_ambiguous_matches_ask_for_clarification_and_resolve_choice(tmp_path, monkeypatch):
+    docs = tmp_path / "Documents"
+    dl = tmp_path / "Downloads"
+    docs.mkdir()
+    dl.mkdir()
+    r26 = docs / "Resume_2026.pdf"
+    r25 = dl / "Resume_2025.pdf"
+    r26.write_bytes(b"%PDF-1.4")
+    r25.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(explorer_search, "get_known_folders", lambda: {"documents": str(docs), "downloads": str(dl)})
+    monkeypatch.setattr(explorer_search, "_query_windows_search_index", lambda *a, **kw: [])
+    monkeypatch.setattr(explorer_search, "get_open_explorer_windows", lambda: [])
+    monkeypatch.setattr(explorer_search, "_default_search_roots", lambda *a, **kw: [str(docs), str(dl)])
+
+    opened = []
+    monkeypatch.setattr(explorer_agent.os, "startfile", opened.append, raising=False)
+    agent = explorer_agent.ExplorerAgent()
+    monkeypatch.setattr(agent, "get_window", lambda: None)
+    monkeypatch.setattr(agent, "_show_in_explorer", lambda *a, **kw: None)
+
+    res = agent.execute("open_item", {"filename": "resume"})
+    assert res["status"] == "needs_clarification"
+    options = res["data"]["options"]
+    assert len(options) == 2
+    assert "Resume_2026.pdf" in res["details"] and "Resume_2025.pdf" in res["details"]
+    assert opened == []
+
+    # Follow-up selection by folder/year/ordinal opens the chosen file
+    picked = agent.execute("open_item", {"filename": "the 2025 one in downloads"})
+    assert picked["status"] == "success"
+    assert opened == [str(r25)]
+
+
+def test_slm_clarify_callback_opens_selected_option_or_cancels():
+    r1 = "C:\\Users\\test\\Documents\\Resume_2026.pdf"
+    r2 = "C:\\Users\\test\\Downloads\\Resume_2025.pdf"
+    info = {"explorer": {"actions": explorer_agent.ExplorerAgent().get_capabilities()["actions"]}}
+    executed = []
+
+    async def call_tool(name, arguments):
+        if name == "aura_list_agents":
+            return json.dumps({"agents": ["explorer"]})
+        if name == "aura_get_agent_info":
+            return json.dumps(info["explorer"])
+        params = json.loads(arguments["params_json"])
+        executed.append((arguments["action_name"], params))
+        if params.get("filename") == "resume":
+            return json.dumps({
+                "status": "needs_clarification",
+                "action": "open_item",
+                "details": "I found 2 matches for 'resume': 1, Resume_2026.pdf in Documents, or 2, Resume_2025.pdf in Downloads. Which one should I open?",
+                "data": {
+                    "needs_clarification": True,
+                    "options": [
+                        {"index": 1, "name": "Resume_2026.pdf", "folder": "C:\\Users\\test\\Documents", "path": r1},
+                        {"index": 2, "name": "Resume_2025.pdf", "folder": "C:\\Users\\test\\Downloads", "path": r2},
+                    ],
+                },
+            })
+        return json.dumps({"status": "success", "action": "open_item", "details": f"Opened '{params.get('filename')}'"})
+
+    replies = iter([{"steps": ["open resume"]}, {"choice": "explorer.open_item"}, {"filename": "resume", "path": None}])
+    done = asyncio.run(slm_client.run(
+        "open resume",
+        call_tool,
+        lambda q, s: next(replies),
+        clarify=lambda question, options: "the second one",
+    ))
+    assert executed == [("open_item", {"filename": "resume"}), ("open_item", {"filename": r2})]
+    assert done[-1]["status"] == "success"
+
+    executed.clear()
+    replies2 = iter([{"steps": ["open resume"]}, {"choice": "explorer.open_item"}, {"filename": "resume", "path": None}])
+    done2 = asyncio.run(slm_client.run(
+        "open resume",
+        call_tool,
+        lambda q, s: next(replies2),
+        clarify=lambda question, options: "cancel",
+    ))
+    assert done2[-1]["status"] == "skipped"
