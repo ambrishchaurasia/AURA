@@ -219,7 +219,7 @@ def _human_login(playwright, timeout):
             has_tab = True
         if not has_tab:
             urlopen(Request(f"http://127.0.0.1:{port}/json/new?{LOGIN_URL}", method="PUT"), timeout=5).close()
-    print("[Portal] Sign in to MyUPES in the browser window, then leave that window alone (minimise it). Do not close it, refresh it, or open MyUPES in other tabs.")
+    print("[Portal] Sign in to MyUPES in the browser window, then leave that window alone (minimise it). Do not close it, refresh it, or open MyUPES in other tabs.", file=sys.stderr)
     deadline = time.monotonic() + timeout
     while True:
         while True:
@@ -245,7 +245,7 @@ def _human_login(playwright, timeout):
         page.wait_for_timeout(10000)
         if is_authenticated(page):
             break
-        print("[Portal] The portal asked for sign-in again; please sign in once more...")
+        print("[Portal] The portal asked for sign-in again; please sign in once more...", file=sys.stderr)
     _record(True, login=True)
     return browser, page
 

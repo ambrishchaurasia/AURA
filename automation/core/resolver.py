@@ -9,6 +9,7 @@ using a fallback chain:
 """
 
 from __future__ import annotations
+import sys
 from typing import Optional
 
 from automation.core import element_finder
@@ -63,6 +64,6 @@ class TieredResolver:
         # --- TIER 3: Vision/OCR (Stub) ---
         # In a full implementation, we would screenshot the window and use OCR
         # to find coordinates, returning a proxy element.
-        print(f"[TieredResolver] Tier 1 and 2 failed for '{logical_name}'. Tier 3 (Vision) is stubbed.")
+        print(f"[TieredResolver] Tier 1 and 2 failed for '{logical_name}'. Tier 3 (Vision) is stubbed.", file=sys.stderr)
         
         return None, 0

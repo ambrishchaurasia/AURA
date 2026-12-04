@@ -202,6 +202,33 @@ _WEB_HINT_RE = re.compile(r"\b(?:google|web|online|internet|website|youtube|gith
 _IN_FOLDER_RE = re.compile(r"(?:open|find|search(?:\s+for)?|look\s+for)\s+(?:the\s+|my\s+|a\s+)?(?P<item>.+?)\s+(?:in|inside|from|under)\s+(?:the\s+|my\s+)?(?P<folder>.+?)(?:\s+folder|\s+directory)?$", re.I)
 
 
+_EXISTING_NOTEPAD_RE = re.compile(
+    r"\b(?:already\s+open(?:ed)?|opened\s+(?:notepad|one|tab|window)|"
+    r"(?:in|on|to)\s+(?:the\s+)?open\s+(?:notepad|one|tab|window)|"
+    r"(?:existing|current|same|this)\s+(?:notepad|tab|window|one))\b",
+    re.I,
+)
+_NEW_NOTEPAD_RE = re.compile(r"\b(?:new\s+(?:tab|file|notepad|window)|fresh\s+(?:tab|notepad))\b", re.I)
+
+
+def _refine_step(task, wanted, key, params, catalog, done=()):
+    """Refine small-model step choices and parameters for explorer and notepad."""
+    if key == "notepad.type":
+        hints = (catalog.get(key) or {}).get("parameters") or {}
+        if "target" in hints and not params.get("target"):
+            if (
+                _EXISTING_NOTEPAD_RE.search(wanted)
+                or _EXISTING_NOTEPAD_RE.search(task)
+                or any(step.get("call", "").startswith("notepad.type ") for step in done)
+            ):
+                params = {**params, "target": "existing"}
+            elif _NEW_NOTEPAD_RE.search(wanted) or _NEW_NOTEPAD_RE.search(task):
+                params = {**params, "target": "new"}
+        return key, params
+
+    return _refine_explorer_step(task, wanted, key, params, catalog)
+
+
 def _refine_explorer_step(task, wanted, key, params, catalog):
     """Preserve target file/subfolder names when small models drop them or confuse local media searches with web search."""
     if "explorer.open_item" not in catalog:
@@ -253,7 +280,7 @@ async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=No
             reference = {k: v for k, v in info[agent].items() if k not in ("application", "actions")}
             answer = llm(params_prompt(task, history, wanted, key, spec, reference), param_schema(hints))
             params = {k: v for k, v in answer.items() if k in hints and v not in ("", None)}
-        key, params = _refine_explorer_step(task, wanted, key, params, catalog)
+        key, params = _refine_step(task, wanted, key, params, catalog, done)
         agent, action = key.split(".", 1)
         spec = catalog[key]
         call = f"{key} {json.dumps(params)}"
@@ -281,9 +308,10 @@ async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=No
                 if not picked:
                     done.append({"call": call, "status": "skipped", "details": "skipped: user cancelled"})
                     break
-                follow_params = {"filename": picked["path"]}
-                call = f"{agent}.open_item {json.dumps(follow_params)}"
-                result = await call_tool("aura_execute_action", {"agent_name": agent, "action_name": "open_item",
+                follow_action = picked.get("action") or "open_item"
+                follow_params = picked.get("params") if isinstance(picked.get("params"), dict) else {"filename": picked["path"]}
+                call = f"{agent}.{follow_action} {json.dumps(follow_params)}"
+                result = await call_tool("aura_execute_action", {"agent_name": agent, "action_name": follow_action,
                                                                  "params_json": json.dumps(follow_params)})
                 follow = json.loads(result)
                 status = follow.get("status", "success")

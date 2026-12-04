@@ -9,6 +9,7 @@ running; every later run attaches to that signed-in tab.
 import html
 import pathlib
 import re
+import sys
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -241,7 +242,7 @@ Agent `browser` supports:
                 if has_stealth:
                     Stealth().apply_stealth_sync(page)
                 # ── 2. Navigate to Service Requests ──────────────────────────
-                print("[BrowserAgent] Navigating to Service Requests...")
+                print("[BrowserAgent] Navigating to Service Requests...", file=sys.stderr)
                 try:
                     page.locator("a[href*='servicerequest']").first.click(timeout=5000)
                 except Exception:
@@ -249,11 +250,11 @@ Agent `browser` supports:
                 page.wait_for_timeout(2000)
 
                 # ── 3. Click Create Request ───────────────────────────────────
-                print("[BrowserAgent] Clicking Create Request...")
+                print("[BrowserAgent] Clicking Create Request...", file=sys.stderr)
                 for btn in ["Create Request", "New Request", "Add Request"]:
                     try:
                         page.get_by_role("button", name=btn).first.click(timeout=3000)
-                        print(f"[BrowserAgent] ✅ Clicked '{btn}'")
+                        print(f"[BrowserAgent] ✅ Clicked '{btn}'", file=sys.stderr)
                         break
                     except:
                         continue
@@ -262,7 +263,7 @@ Agent `browser` supports:
                 # ── 4. Fill Dropdowns ─────────────────────────────────────────
                 # Confirmed HTML: <span class="k-input-inner">Select Department</span>
                 # Each dropdown shows its current value as text inside span.k-input-inner
-                print("[BrowserAgent] Filling form...")
+                print("[BrowserAgent] Filling form...", file=sys.stderr)
                 if department and department != "Select Department":
                     dep_lower = department.strip().lower()
                     if dep_lower in ("it", "wifi", "internet", "network", "information technology"):
@@ -289,7 +290,7 @@ Agent `browser` supports:
                 # ── 5. Short Description ──────────────────────────────────────
                 # Confirmed HTML: <kendo-textbox id="LessonPlanName"><input class="k-input-inner">
                 if short_description:
-                    print(f"[BrowserAgent] Filling Short Description: '{short_description}'...")
+                    print(f"[BrowserAgent] Filling Short Description: '{short_description}'...", file=sys.stderr)
                     # Close any open dropdown popup first
                     page.keyboard.press("Escape")
                     page.wait_for_timeout(1500)
@@ -301,13 +302,13 @@ Agent `browser` supports:
                         page.keyboard.type(short_description)
                         page.keyboard.press("Tab")  # triggers Angular blur validation → enables Submit
                         page.wait_for_timeout(500)
-                        print("[BrowserAgent] ✅ Short Description filled")
+                        print("[BrowserAgent] ✅ Short Description filled", file=sys.stderr)
                     except Exception as e:
-                        print(f"[BrowserAgent] ⚠️ Short Description error: {e}")
+                        print(f"[BrowserAgent] ⚠️ Short Description error: {e}", file=sys.stderr)
 
                 # ── 6. Description (optional) ─────────────────────────────────
                 if description:
-                    print("[BrowserAgent] Filling Description...")
+                    print("[BrowserAgent] Filling Description...", file=sys.stderr)
                     try:
                         page.locator("[contenteditable='true']:visible").first.fill(description, timeout=3000)
                     except:
@@ -315,14 +316,14 @@ Agent `browser` supports:
                             page.locator("textarea:visible").first.fill(description, timeout=3000)
                         except:
                             pass
-                    print("[BrowserAgent] ✅ Description filled")
+                    print("[BrowserAgent] ✅ Description filled", file=sys.stderr)
 
                 # ── 7. Click Submit ───────────────────────────────────────────
                 # Confirmed HTML: TWO buttons exist — Submit (has fa-save icon) and Cancel
                 # <button class="app-btn btn-sm"><span class="fa fa-save"></span>&nbsp; Submit</button>
                 # <button class="app-btn btn-sm">  ← this is Cancel, DO NOT click this
                 # Must target the one with the fa-save icon specifically
-                print("[BrowserAgent] Waiting for Submit button to become enabled...")
+                print("[BrowserAgent] Waiting for Submit button to become enabled...", file=sys.stderr)
                 
                 # Wait for Angular validation to enable the Submit button
                 page.wait_for_timeout(1000)
@@ -330,11 +331,11 @@ Agent `browser` supports:
                 try:
                     # Target specifically the button that contains the fa-save icon (Submit, not Cancel)
                     page.wait_for_selector("button.app-btn:has(span.fa-save):not([disabled])", timeout=10000)
-                    print("[BrowserAgent] ✅ Submit button enabled! Clicking...")
+                    print("[BrowserAgent] ✅ Submit button enabled! Clicking...", file=sys.stderr)
                     page.locator("button.app-btn:has(span.fa-save):not([disabled])").click(timeout=5000)
-                    print("[BrowserAgent] ✅ Clicked Submit!")
+                    print("[BrowserAgent] ✅ Clicked Submit!", file=sys.stderr)
                 except Exception as e:
-                    print(f"[BrowserAgent] ⚠️ Trying JS force-click: {e}")
+                    print(f"[BrowserAgent] ⚠️ Trying JS force-click: {e}", file=sys.stderr)
                     page.evaluate("""() => {
                         // Find the button containing the fa-save icon (not Cancel)
                         const spans = document.querySelectorAll('span.fa-save, span.fa.fa-save');
@@ -351,10 +352,10 @@ Agent `browser` supports:
 
                 # ── 8. Confirm dialog ─────────────────────────────────────────
                 # "Are you sure, you want to submit?" → click Yes
-                print("[BrowserAgent] Waiting for confirmation dialog...")
+                print("[BrowserAgent] Waiting for confirmation dialog...", file=sys.stderr)
                 try:
                     page.wait_for_selector("text=Are you sure", timeout=6000)
-                    print("[BrowserAgent] Confirmation dialog found! Clicking Yes...")
+                    print("[BrowserAgent] Confirmation dialog found! Clicking Yes...", file=sys.stderr)
                     # Try multiple selectors for the Yes button
                     for yes_sel in [
                         "button:has-text('Yes')",
@@ -363,12 +364,12 @@ Agent `browser` supports:
                     ]:
                         try:
                             page.locator(yes_sel).last.click(timeout=3000)
-                            print("[BrowserAgent] ✅ Clicked Yes!")
+                            print("[BrowserAgent] ✅ Clicked Yes!", file=sys.stderr)
                             break
                         except:
                             continue
                 except Exception:
-                    print("[BrowserAgent] No confirmation dialog appeared.")
+                    print("[BrowserAgent] No confirmation dialog appeared.", file=sys.stderr)
 
                 page.wait_for_timeout(2000)
                 return {
@@ -389,7 +390,7 @@ Agent `browser` supports:
         types the first word to filter, then clicks the matching option.
         Confirmed HTML: <span class="k-input-inner"><span class="k-input-value-text">Select Department</span></span>
         """
-        print(f"[BrowserAgent] Dropdown '{placeholder}' → '{value}'")
+        print(f"[BrowserAgent] Dropdown '{placeholder}' → '{value}'", file=sys.stderr)
         try:
             # Click the span showing the placeholder / current value
             page.locator("span.k-input-inner").filter(has_text=placeholder).first.click(force=True, timeout=5000)
@@ -407,16 +408,16 @@ Agent `browser` supports:
             # Click the matching list item
             try:
                 page.locator("li:visible").filter(has_text=value).first.click(timeout=3000)
-                print(f"[BrowserAgent] ✅ Selected '{value}'")
+                print(f"[BrowserAgent] ✅ Selected '{value}'", file=sys.stderr)
             except:
                 try:
                     page.get_by_text(value, exact=True).last.click(timeout=3000)
-                    print(f"[BrowserAgent] ✅ Selected '{value}' (fallback)")
+                    print(f"[BrowserAgent] ✅ Selected '{value}' (fallback)", file=sys.stderr)
                 except:
-                    print(f"[BrowserAgent] ⚠️ Could not click '{value}'")
+                    print(f"[BrowserAgent] ⚠️ Could not click '{value}'", file=sys.stderr)
 
             page.wait_for_timeout(5000)  # Wait for next dropdown to load from server
 
         except Exception as e:
-            print(f"[BrowserAgent] Dropdown error '{placeholder}': {e}")
+            print(f"[BrowserAgent] Dropdown error '{placeholder}': {e}", file=sys.stderr)
 
