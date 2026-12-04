@@ -794,3 +794,88 @@ def search_and_rank(
 
     ranked.sort(key=lambda c: (c.score, c.size if expected_cat == "video" else 0, c.mtime), reverse=True)
     return ranked[:limit]
+
+
+_CANCEL_WORDS = {"cancel", "no", "nope", "none", "neither", "never mind", "nevermind", "stop", "skip", "abort"}
+_ORDINAL_MAP = {
+    "1": 0, "one": 0, "first": 0, "1st": 0,
+    "2": 1, "two": 1, "second": 1, "2nd": 1,
+    "3": 2, "three": 2, "third": 2, "3rd": 2,
+    "4": 3, "four": 3, "fourth": 3, "4th": 3,
+    "5": 4, "five": 4, "fifth": 4, "5th": 4,
+}
+
+
+def needs_disambiguation(
+    ranked: list[SearchCandidate],
+    margin: float = 12.0,
+    min_score: float = 55.0,
+    max_choices: int = 4,
+) -> list[SearchCandidate]:
+    """Return close competing candidates when the top match is ambiguous, else []."""
+    valid = [
+        c for c in ranked
+        if not c.is_dir
+        and os.path.isfile(c.path)
+        and os.path.splitext(c.name)[1].lower() not in UNRELIABLE_EXTENSIONS
+    ]
+    if len(valid) < 2:
+        return []
+
+    top_score = valid[0].score
+    if top_score < min_score:
+        return []
+
+    close = [valid[0]]
+    for cand in valid[1:]:
+        if cand.score >= min_score and (top_score - cand.score) < margin:
+            close.append(cand)
+        if len(close) >= max_choices:
+            break
+
+    return close if len(close) >= 2 else []
+
+
+def format_disambiguation_question(query: str, choices: list[SearchCandidate]) -> str:
+    """Format a natural, speech-friendly clarification question listing candidate files."""
+    parts = []
+    for idx, cand in enumerate(choices, 1):
+        folder_name = os.path.basename(os.path.dirname(cand.path)) or os.path.dirname(cand.path)
+        parts.append(f"{idx}, {cand.name} in {folder_name}")
+    if len(parts) == 2:
+        listed = f"{parts[0]}, or {parts[1]}"
+    else:
+        listed = ", ".join(parts[:-1]) + f", or {parts[-1]}"
+    return f"I found {len(choices)} matches for '{query}': {listed}. Which one should I open?"
+
+
+def resolve_choice(answer: str, options: list[dict]) -> Optional[dict]:
+    """Match a user's spoken/typed clarification answer against `options` (returns None on cancel/no match)."""
+    if not answer or not options:
+        return None
+    cleaned = re.sub(r"[^\w\s.\-]", " ", answer.lower()).strip()
+    tokens = [t for t in cleaned.split() if t]
+    if not tokens:
+        return None
+    if cleaned in _CANCEL_WORDS or (len(tokens) <= 2 and any(t in _CANCEL_WORDS for t in tokens)):
+        return None
+
+    if "last" in tokens:
+        return options[-1]
+
+    for tok in tokens:
+        if tok in _ORDINAL_MAP:
+            idx = _ORDINAL_MAP[tok]
+            if 0 <= idx < len(options):
+                return options[idx]
+
+    # Match against option filename, extension, or folder name
+    best_opt = None
+    best_hits = 0
+    for opt in options:
+        haystack = f"{opt.get('name', '')} {opt.get('folder', '')}".lower()
+        hits = sum(1 for tok in tokens if len(tok) >= 2 and tok in haystack)
+        if hits > best_hits:
+            best_hits = hits
+            best_opt = opt
+    return best_opt if best_hits > 0 else None

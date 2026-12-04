@@ -98,3 +98,15 @@ def test_technical_results_are_rephrased_but_failures_and_web_answers_are_not():
         raise OSError("model server down")
 
     assert voice.spoken_reply("turn it up", [step], broken)[0] == "volume: 30, muted: False"
+
+
+def test_ambiguous_file_is_clarified_by_voice():
+    answers = []
+
+    async def run(text, call_tool, confirm, clarify=None):
+        answers.append(clarify("Which resume should I open?", [{"name": "Resume_2026.pdf"}, {"name": "Resume_2025.pdf"}]))
+        return [{"call": "explorer.open_item {}", "status": "success", "details": "Opened Resume_2025.pdf"}]
+
+    spoken, _, _ = wake_loop(["Hey Aura, open resume", "the second one"], run)
+    assert answers == ["the second one"]
+    assert spoken == ["Which resume should I open?", "Opened Resume_2025.pdf"]

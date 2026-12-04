@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import collections
 import contextlib
+import inspect
 import json
 import os
 import pathlib
@@ -184,10 +185,13 @@ def spoken_reply(request, steps, llm=slm_client.reply):
     return reply, ok
 
 
-async def act(text, call_tool, run, confirm, show, say, chime, reply_for=spoken_reply):
+async def act(text, call_tool, run, confirm, show, say, chime, reply_for=spoken_reply, clarify=None):
     show(text)
     try:
-        reply, ok = reply_for(text, await run(text, call_tool, confirm=confirm))
+        kwargs = {"confirm": confirm}
+        if clarify is not None and "clarify" in inspect.signature(run).parameters:
+            kwargs["clarify"] = clarify
+        reply, ok = reply_for(text, await run(text, call_tool, **kwargs))
     except Exception as error:  # e.g. the model server is not running; keep listening
         print(f"Could not run that: {error!r}")
         reply, ok = SORRY, False
@@ -203,10 +207,16 @@ def show(text, done=False):
 
 
 async def listen(call_tool, record, transcribe, run=slm_client.run, wait=input, say=say, chime=chime, reply_for=spoken_reply):
+    def clarify(question, options):
+        show(question)
+        say(question)
+        typed = wait("Press Enter to speak your choice (or type number/name): ").strip()
+        return typed if typed else transcribe(record()).strip()
+
     while wait("\nPress Enter and speak (q to quit): ").strip().lower() != "q":
         text = transcribe(record()).strip()
         if text:
-            await act(text, call_tool, run, input, show, say, chime, reply_for)
+            await act(text, call_tool, run, input, show, say, chime, reply_for, clarify=clarify)
         else:
             print("Heard nothing.")
 
@@ -223,6 +233,13 @@ async def listen_for_wake_word(call_tool, blocks, transcribe, run=slm_client.run
         answer = next(heard, None)
         return "y" if answer is not None and YES.match(transcribe(answer)) else "n"
 
+    def clarify(question, options):
+        show(question)
+        say(question)
+        flush()
+        answer = next(heard, None)
+        return transcribe(answer).strip() if answer is not None else ""
+
     print('Say "hey aura" and a command.')
     armed = False  # "hey aura" was said on its own; the next thing heard is the command
     for audio in heard:
@@ -237,7 +254,7 @@ async def listen_for_wake_word(call_tool, blocks, transcribe, run=slm_client.run
             show(command or "Listening…")
             chime()
         if command:
-            await act(command, call_tool, run, confirm, show, say, chime, reply_for)
+            await act(command, call_tool, run, confirm, show, say, chime, reply_for, clarify=clarify)
         elif text and not match:
             print(f"(ignored: {text})")
         if match or command:

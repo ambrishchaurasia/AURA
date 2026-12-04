@@ -46,6 +46,8 @@ class ExplorerAgent(BaseAgent):
         self._current_path = os.path.expanduser("~")
         self._last_search_results: list[explorer_search.SearchCandidate] = []
         self._last_search_query: str = ""
+        self._pending_choices: list[dict] = []
+        self._pending_query: str = ""
         try:
             from automation.core.app_map import load_app_map
             from automation.core.resolver import TieredResolver
@@ -265,6 +267,63 @@ Agent `explorer` supports:
 
         raise FileNotFoundError(f"Matched item '{cand.name}' is not accessible at '{cand.path}'")
 
+    def _open_or_clarify(self, ranked: list[explorer_search.SearchCandidate], query: str, action_name: str, start_time: float) -> dict:
+        """Open the top match when unambiguous, or ask the user to choose among close candidates."""
+        self._last_search_results = ranked
+        self._last_search_query = query
+        close = explorer_search.needs_disambiguation(ranked)
+        if close:
+            options = [{**c.to_dict(), "index": idx} for idx, c in enumerate(close, 1)]
+            self._pending_choices = options
+            self._pending_query = query
+            question = explorer_search.format_disambiguation_question(query, close)
+            return {
+                "status": "needs_clarification",
+                "action": action_name,
+                "details": question,
+                "data": {
+                    "needs_clarification": True,
+                    "query": query,
+                    "options": options,
+                    "candidates": [c.to_dict() for c in ranked[:5]],
+                },
+                "duration_ms": int((time.time() - start_time) * 1000),
+            }
+
+        self._pending_choices = []
+        best = ranked[0]
+        details = self._open_candidate(best)
+        return {
+            "status": "success",
+            "action": action_name,
+            "details": details,
+            "data": {"opened": best.to_dict(), "candidates": [c.to_dict() for c in ranked[:5]]},
+            "duration_ms": int((time.time() - start_time) * 1000),
+        }
+
+    def _resolve_pending_choice(self, answer: str, action_name: str, start_time: float) -> Optional[dict]:
+        """If pending disambiguation options exist and `answer` selects one, open it and clear pending state."""
+        if not answer or not self._pending_choices:
+            return None
+        chosen = explorer_search.resolve_choice(answer, self._pending_choices)
+        if not chosen:
+            return None
+        self._pending_choices = []
+        cand = explorer_search.SearchCandidate(
+            path=chosen["path"],
+            name=chosen["name"],
+            is_dir=bool(chosen.get("is_dir", False)),
+            size=int(chosen.get("size", 0) or 0),
+        )
+        details = self._open_candidate(cand)
+        return {
+            "status": "success",
+            "action": action_name,
+            "details": details,
+            "data": {"opened": cand.to_dict()},
+            "duration_ms": int((time.time() - start_time) * 1000),
+        }
+
     def execute(self, action: str, params: dict | None = None) -> dict:
         """Execute action on File Explorer."""
         params = params or {}
@@ -275,17 +334,15 @@ Agent `explorer` supports:
             if action_lower in ("open", "navigate", "goto"):
                 path = str(params.get("path", params.get("filepath", params.get("filename", ""))) or "").strip()
 
-                # Empty open right after a search -> open the top reliable search result.
+                # Pending disambiguation selection (e.g. "first one", "2", "2026")
+                if action_lower == "open" and path:
+                    picked = self._resolve_pending_choice(path, "open_item", start_time)
+                    if picked is not None:
+                        return picked
+
+                # Empty open right after a search -> open or clarify top results.
                 if not path and action_lower == "open" and self._last_search_results:
-                    best = self._last_search_results[0]
-                    details = self._open_candidate(best)
-                    return {
-                        "status": "success",
-                        "action": "open_item",
-                        "details": details,
-                        "data": {"opened": best.to_dict(), "candidates": [c.to_dict() for c in self._last_search_results[:5]]},
-                        "duration_ms": int((time.time() - start_time) * 1000),
-                    }
+                    return self._open_or_clarify(self._last_search_results, self._last_search_query, "open_item", start_time)
 
                 if not path:
                     target_path = os.path.expanduser("~")
@@ -364,17 +421,7 @@ Agent `explorer` supports:
                     prefer_files=True,
                 )
                 if ranked and (not resolved_dir or ranked[0].score >= 65.0):
-                    self._last_search_results = ranked
-                    self._last_search_query = path
-                    best = ranked[0]
-                    details = self._open_candidate(best)
-                    return {
-                        "status": "success",
-                        "action": "open_item",
-                        "details": details,
-                        "data": {"opened": best.to_dict(), "candidates": [c.to_dict() for c in ranked[:5]]},
-                        "duration_ms": int((time.time() - start_time) * 1000),
-                    }
+                    return self._open_or_clarify(ranked, path, "open_item", start_time)
 
                 if resolved_dir and os.path.isdir(resolved_dir):
                     self._current_path = resolved_dir
@@ -537,41 +584,43 @@ Agent `explorer` supports:
                     }
 
                 if open_best:
-                    best = ranked[0]
-                    details = self._open_candidate(best)
-                    return {
-                        "status": "success",
-                        "action": "search",
-                        "details": details,
-                        "data": {"opened": best.to_dict(), "results": [c.to_dict() for c in ranked[:5]]},
-                        "duration_ms": int((time.time() - start_time) * 1000),
-                    }
+                    return self._open_or_clarify(ranked, clean_query, "search", start_time)
 
                 top_names = ", ".join(c.name for c in ranked[:3])
+                close = explorer_search.needs_disambiguation(ranked)
+                options = [{**c.to_dict(), "index": idx} for idx, c in enumerate(close, 1)] if close else []
                 return {
                     "status": "success",
                     "action": "search",
                     "details": f"Found {len(ranked)} match(es) for '{clean_query}': {top_names} (best in {os.path.dirname(ranked[0].path)})",
-                    "data": {"best": ranked[0].to_dict(), "results": [c.to_dict() for c in ranked[:8]]},
+                    "data": {
+                        "best": ranked[0].to_dict(),
+                        "results": [c.to_dict() for c in ranked[:8]],
+                        "needs_clarification": bool(options),
+                        "options": options,
+                    },
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
 
             elif action_lower in ("open_item", "open_file", "open_selected"):
                 filename = str(params.get("filename", params.get("path", params.get("name", params.get("query", "")))) or "").strip()
                 folder_param = str(params.get("path", "") if "filename" in params or "name" in params or "query" in params else "").strip()
+                choice = str(params.get("choice", "") or "").strip()
+
+                if choice:
+                    picked = self._resolve_pending_choice(choice, "open_item", start_time)
+                    if picked is not None:
+                        return picked
 
                 if not filename and self._last_search_results:
-                    best = self._last_search_results[0]
-                    details = self._open_candidate(best)
-                    return {
-                        "status": "success",
-                        "action": "open_item",
-                        "details": details,
-                        "data": {"opened": best.to_dict(), "candidates": [c.to_dict() for c in self._last_search_results[:5]]},
-                        "duration_ms": int((time.time() - start_time) * 1000),
-                    }
+                    return self._open_or_clarify(self._last_search_results, self._last_search_query, "open_item", start_time)
 
                 if filename:
+                    if not folder_param:
+                        picked = self._resolve_pending_choice(filename, "open_item", start_time)
+                        if picked is not None:
+                            return picked
+
                     expanded = os.path.expandvars(os.path.expanduser(filename.strip("'\"")))
                     if os.path.isfile(expanded) and not folder_param:
                         cand = explorer_search.SearchCandidate(path=os.path.abspath(expanded), name=os.path.basename(expanded))
@@ -626,17 +675,7 @@ Agent `explorer` supports:
                         )
 
                     if ranked:
-                        self._last_search_results = ranked
-                        self._last_search_query = clean_query
-                        best = ranked[0]
-                        details = self._open_candidate(best)
-                        return {
-                            "status": "success",
-                            "action": "open_item",
-                            "details": details,
-                            "data": {"opened": best.to_dict(), "candidates": [c.to_dict() for c in ranked[:5]]},
-                            "duration_ms": int((time.time() - start_time) * 1000),
-                        }
+                        return self._open_or_clarify(ranked, clean_query, "open_item", start_time)
 
                     return {
                         "status": "failure",
