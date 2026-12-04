@@ -96,8 +96,99 @@ class SimplePlanner:
                 else:
                     actions.append({"agent": "explorer", "action": "open", "params": {}})
 
-            # Open Item / File / Movie / Photo (e.g. "open hello.txt", "open it", "open movie inception", "open resume in documents")
-            elif bool(re.search(r"\bopen\s+(?:it|file\b(?!\s+explorer)|document|text\s+document|movie|film|video|photo|pic|picture|image|resume|['\"]?[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}['\"]?)\b", seg_lower)) or ("open " in seg_lower and last_filename.lower() in seg_lower and not "notepad" in seg_lower and not "file explorer" in seg_lower):
+            # Copy full path (e.g. "copy path of resume.pdf", "copy the path")
+            elif re.search(r"\bcopy\s+(?:the\s+|full\s+)?path\b", seg_lower):
+                cp_match = re.search(r"\bcopy\s+(?:the\s+|full\s+)?path\s+(?:of|for)\s+(.+)$", seg, re.IGNORECASE)
+                cp_params = {"target": cp_match.group(1).strip("'\" ")} if cp_match else {}
+                actions.append({"agent": "explorer", "action": "copy_path", "params": cp_params})
+
+            # File/folder/drive properties & disk info
+            elif re.search(r"\b(?:properties|file\s+info|folder\s+info|get\s+info|free\s+(?:disk\s+)?space|disk\s+space|size\s+of)\b", seg_lower):
+                info_match = re.search(r"(?:properties|info|size)\s+(?:of|for|about)\s+(.+)$|free\s+(?:disk\s+)?space\s+(?:on|in)\s+(.+)$", seg, re.IGNORECASE)
+                target_val = ((info_match.group(1) or info_match.group(2)).strip("'\" ") if info_match else (last_folder or ""))
+                info_params = {}
+                if target_val:
+                    info_params["target"] = target_val
+                if "open" in seg_lower and "properties" in seg_lower:
+                    info_params["open_dialog"] = True
+                actions.append({"agent": "explorer", "action": "get_info", "params": info_params})
+
+            # Sort items in File Explorer (e.g. "sort downloads by size descending", "sort by date descending", "sort in descending order")
+            elif re.search(r"\bsort\b", seg_lower):
+                sort_params = {}
+                if any(w in seg_lower for w in ("descending", "desc", "reverse", "z to a", "z-a", "high to low")):
+                    sort_params["order"] = "desc"
+                elif any(w in seg_lower for w in ("ascending", "asc", "a to z", "a-z", "low to high")):
+                    sort_params["order"] = "asc"
+
+                if any(w in seg_lower for w in ("date created", "created")):
+                    sort_params["sort_by"] = "created"
+                elif any(w in seg_lower for w in ("date", "modified", "newest", "oldest", "recent", "latest")):
+                    sort_params["sort_by"] = "oldest" if "oldest" in seg_lower else "date"
+                elif any(w in seg_lower for w in ("size", "largest", "smallest", "biggest")):
+                    sort_params["sort_by"] = "smallest" if "smallest" in seg_lower else "size"
+                elif any(w in seg_lower for w in ("type", "kind", "extension")):
+                    sort_params["sort_by"] = "type"
+                else:
+                    sort_params["sort_by"] = "name"
+
+                if last_folder:
+                    sort_params["path"] = last_folder
+                else:
+                    folder_match = re.search(r"\bsort\s+(?:the\s+|my\s+)?([a-zA-Z0-9_\-\s]+?)\s+(?:folder\s+)?by\b", seg, re.IGNORECASE)
+                    if folder_match:
+                        cand_dir = folder_match.group(1).strip()
+                        if cand_dir.lower() not in ("items", "files", "folders", "this", "it", "everything"):
+                            sort_params["path"] = cand_dir
+                actions.append({"agent": "explorer", "action": "sort", "params": sort_params})
+
+            # List items in folder (e.g. "what's in my downloads?", "show my 5 most recent screenshots")
+            elif re.search(r"\b(?:what(?:'s|\s+is)\s+in|list\s+(?:the\s+)?(?:files|items|folders)|show\s+(?:my\s+)?(?:\d+\s+)?(?:most\s+)?(?:recent|newest|oldest|largest|smallest|latest)?\s*(?:files|folders|items|screenshots|photos|pictures|videos|documents))\b", seg_lower):
+                list_params = {}
+                lim_match = re.search(r"\b(\d+)\b", seg_lower)
+                if lim_match:
+                    list_params["limit"] = int(lim_match.group(1))
+                if any(w in seg_lower for w in ("descending", "desc", "reverse", "z to a", "z-a")):
+                    list_params["order"] = "desc"
+                elif any(w in seg_lower for w in ("ascending", "asc", "a to z", "a-z")):
+                    list_params["order"] = "asc"
+                if any(w in seg_lower for w in ("recent", "newest", "latest")):
+                    list_params["sort_by"] = "newest"
+                elif "oldest" in seg_lower:
+                    list_params["sort_by"] = "oldest"
+                elif any(w in seg_lower for w in ("largest", "biggest")):
+                    list_params["sort_by"] = "largest"
+                elif "smallest" in seg_lower:
+                    list_params["sort_by"] = "smallest"
+                elif "size" in seg_lower:
+                    list_params["sort_by"] = "size"
+                elif any(w in seg_lower for w in ("date", "modified")):
+                    list_params["sort_by"] = "date"
+                if "folders only" in seg_lower or re.search(r"\blist\s+(?:the\s+)?folders\b", seg_lower):
+                    list_params["filter"] = "folders"
+                elif "screenshots" in seg_lower:
+                    list_params["path"] = "screenshots"
+                elif any(w in seg_lower for w in ("photos", "pictures")):
+                    list_params["filter"] = "images"
+                elif "videos" in seg_lower:
+                    list_params["filter"] = "videos"
+                elif "documents" in seg_lower and "in documents" not in seg_lower:
+                    list_params["filter"] = "documents"
+                if "path" not in list_params:
+                    if last_folder:
+                        list_params["path"] = last_folder
+                    else:
+                        in_match = re.search(r"(?:what(?:'s|\s+is)\s+in|list\s+(?:the\s+)?(?:files|items|folders)\s+in)\s+(?:the\s+|my\s+)?(.+?)(?:\s+folder|\s+directory|[?!.]|$)", seg, re.IGNORECASE)
+                        if in_match:
+                            list_params["path"] = in_match.group(1).strip("'\" ")
+                actions.append({"agent": "explorer", "action": "list_items", "params": list_params})
+
+            # Open bare known folder (e.g. "open downloads", "open my documents folder")
+            elif re.fullmatch(r"open\s+(?:the\s+|my\s+)?(?:downloads|documents|desktop|pictures|videos|music|screenshots)(?:\s+folder|\s+directory)?", seg_lower):
+                actions.append({"agent": "explorer", "action": "open", "params": {"path": last_folder or seg_lower.split()[-1]}})
+
+            # Open Item / File / Movie / Photo / Ordinal choice (e.g. "open hello.txt", "open the first one", "open resume in documents")
+            elif bool(re.search(r"\bopen\s+(?:the\s+|my\s+)?(?:it|first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last|\d+|file\b(?!\s+explorer)|document|text\s+document|movie|film|video|photo|pic|picture|image|resume|['\"]?[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}['\"]?)\b", seg_lower)) or ("open " in seg_lower and last_filename.lower() in seg_lower and not "notepad" in seg_lower and not "file explorer" in seg_lower):
                 item_params = {"filename": last_filename}
                 if last_folder:
                     item_params["path"] = last_folder
