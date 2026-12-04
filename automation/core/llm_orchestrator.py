@@ -8,16 +8,6 @@ load_dotenv()
 
 from automation.core.registry import registry
 
-import os
-import json
-from google import genai
-from google.genai import types
-from dotenv import load_dotenv
-
-load_dotenv()
-
-from automation.core.registry import registry
-
 class LLMOrchestrator:
     def __init__(self):
         # We need the API key to use Google Gemini
@@ -35,7 +25,7 @@ class LLMOrchestrator:
         # System instructions to enforce the JSON structure for the agents
         self.system_instruction = f"""
 You are the Orchestrator for AURA (Agentic UI Routing Assistant).
-Your job is to translate the user's natural language request into an ordered sequence of JSON actions for desktop automation agents (Notepad and File Explorer).
+Your job is to translate the user's natural language request into an ordered sequence of JSON actions for AURA's desktop and browser automation agents.
 
 Available Agents and their capabilities:
 {capabilities}
@@ -58,9 +48,10 @@ CHRONOLOGICAL STEP FLOW & CONTEXT RULES:
      - `save`: `{{}}`
      - `close`: `{{}}`
    - `explorer` agent:
-     - `open`: `{{"path": "<optional_folder>"}}`
+     - `open`: `{{"path": "<optional_folder_or_file>"}}`
      - `navigate`: `{{"path": "<folder_name_or_path>"}}`
-     - `open_item`: `{{"filename": "<filename_or_path>"}}`
+     - `search`: `{{"query": "<string>", "path": "<optional_folder>", "open_best": <optional_bool>}}`
+     - `open_item`: `{{"filename": "<full_or_partial_name_with_context>", "path": "<optional_folder>"}}`
      - `create_folder`: `{{"folder_name": "<name>", "path": "<optional_path>"}}`
      - `create_file`: `{{"file_name": "<name>", "content": "<optional_content>", "path": "<optional_path>"}}`
 

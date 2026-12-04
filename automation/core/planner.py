@@ -49,7 +49,7 @@ class SimplePlanner:
                 last_filename = fn_named_match.group(1).strip()
             else:
                 open_item_match = re.search(
-                    r"\bopen\s+(?:the\s+)?(?:file|document|image|picture|photo|video|text\s+document)?\s*['\"]?([a-zA-Z0-9_\-\.\s]+?)['\"]?(?:\s+in|\s+and|\s+with|$)",
+                    r"\bopen\s+(?:the\s+|my\s+)?(?:file|document|movie|film|video|photo|pic|picture|image|text\s+document)?\s*['\"]?([a-zA-Z0-9_\-\.\s]+?)['\"]?(?:\s+in|\s+and|\s+with|$)",
                     seg,
                     re.IGNORECASE
                 )
@@ -96,10 +96,22 @@ class SimplePlanner:
                 else:
                     actions.append({"agent": "explorer", "action": "open", "params": {}})
 
-            # Open Item / File (e.g. "open hello.txt", "open it", "open file hello.txt")
-            elif bool(re.search(r"\bopen\s+(?:it|file\b(?!\s+explorer)|document|text\s+document|['\"]?[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}['\"]?)\b", seg_lower)) or ("open " in seg_lower and last_filename.lower() in seg_lower and not "notepad" in seg_lower and not "file explorer" in seg_lower):
-                actions.append({"agent": "explorer", "action": "open_item", "params": {"filename": last_filename}})
+            # Open Item / File / Movie / Photo (e.g. "open hello.txt", "open it", "open movie inception", "open resume in documents")
+            elif bool(re.search(r"\bopen\s+(?:it|file\b(?!\s+explorer)|document|text\s+document|movie|film|video|photo|pic|picture|image|resume|['\"]?[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]{2,4}['\"]?)\b", seg_lower)) or ("open " in seg_lower and last_filename.lower() in seg_lower and not "notepad" in seg_lower and not "file explorer" in seg_lower):
+                item_params = {"filename": last_filename}
+                if last_folder:
+                    item_params["path"] = last_folder
+                actions.append({"agent": "explorer", "action": "open_item", "params": item_params})
                 is_file_saved = True
+
+            # Search / Find local files (e.g. "search for inception in videos", "find resume")
+            elif re.search(r"\b(?:search(?:\s+for)?|find|look\s+for)\s+(.+)", seg_lower) and not any(w in seg_lower for w in ["google", "web", "online", "internet"]):
+                s_match = re.search(r"\b(?:search(?:\s+for)?|find|look\s+for)\s+(.+?)(?:\s+in\s+(?:file\s+explorer|my\s+files|downloads|documents|pictures|videos|desktop|music).*)?$", seg, re.IGNORECASE)
+                q_str = (s_match.group(1).strip() if s_match else seg).strip("'\"")
+                search_params = {"query": q_str}
+                if last_folder:
+                    search_params["path"] = last_folder
+                actions.append({"agent": "explorer", "action": "search", "params": search_params})
 
             # General Go to / Navigate fallback
             elif ("go to" in seg_lower or "navigate" in seg_lower) and last_folder:
