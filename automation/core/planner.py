@@ -215,10 +215,30 @@ class SimplePlanner:
                     seg,
                     re.IGNORECASE,
                 )
-                text_to_type = (match.group("quoted") or match.group("unquoted") or "Edited content from AURA.").strip() if match else "Edited content from AURA."
+                raw_unquoted = (match.group("unquoted") or "") if match else ""
+                if raw_unquoted:
+                    raw_unquoted = re.sub(
+                        r"\s+(?:in|on|to)\s+(?:the\s+|this\s+|that\s+)?(?:already\s+open(?:ed)?\s+|open(?:ed)?\s+|existing\s+|current\s+|same\s+)?(?:notepad(?:\s+(?:window|tab|file))?|opened\s+one|existing\s+one|new\s+(?:tab|file))\s*$",
+                        "",
+                        raw_unquoted,
+                        flags=re.IGNORECASE,
+                    ).strip()
+                text_to_type = ((match.group("quoted") if match else None) or raw_unquoted or "Edited content from AURA.").strip()
                 if text_to_type.lower() in ("it", "the file", "file", last_filename.lower(), "like that", "it like that", "it and save", "it and save it"):
                     text_to_type = "\nEdited text added by AURA."
-                actions.append({"agent": "notepad", "action": "type", "params": {"text": text_to_type}})
+                type_params = {"text": text_to_type}
+                existing_hint = re.search(
+                    r"\b(?:already\s+open(?:ed)?|opened\s+(?:notepad|one|tab|window)|"
+                    r"(?:in|on|to)\s+(?:the\s+)?open\s+(?:notepad|one|tab|window)|"
+                    r"(?:existing|current|same|this)\s+(?:notepad|tab|window|one))\b",
+                    seg_lower + " " + prompt_trim.lower(),
+                )
+                new_hint = re.search(r"\b(?:new\s+(?:tab|file|notepad|window)|fresh\s+(?:tab|notepad))\b", seg_lower)
+                if new_hint:
+                    type_params["target"] = "new"
+                elif existing_hint or any(a["agent"] == "notepad" and a["action"] in ("open", "new_file", "type") for a in actions):
+                    type_params["target"] = "existing"
+                actions.append({"agent": "notepad", "action": "type", "params": type_params})
 
             # Save As vs Save
             if "save as" in seg_lower or ("save" in seg_lower and not is_file_saved):

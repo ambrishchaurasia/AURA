@@ -7,6 +7,7 @@ Handles Windows 11 UWP/packaged apps (like new Notepad) correctly.
 
 from __future__ import annotations
 import subprocess
+import sys
 import time
 from typing import Optional
 
@@ -108,14 +109,14 @@ def launch_application(
         except Exception:
             pass
     except Exception as e:
-        print(f"[WindowManager] Application.start failed: {e}")
+        print(f"[WindowManager] Application.start failed: {e}", file=sys.stderr)
 
     # Strategy 2: Fall back to subprocess + connect by title
     try:
         subprocess.Popen(executable)
         time.sleep(1.5)
     except Exception as e:
-        print(f"[WindowManager] subprocess failed: {e}")
+        print(f"[WindowManager] subprocess failed: {e}", file=sys.stderr)
         return None
 
     # Wait for window to appear via connect
@@ -138,7 +139,7 @@ def launch_application(
     if window is not None:
         return window
 
-    print(f"[WindowManager] Timeout waiting for window: {wait_title}")
+    print(f"[WindowManager] Timeout waiting for window: {wait_title}", file=sys.stderr)
     return None
 
 
@@ -179,6 +180,8 @@ def focus_window(window) -> bool:
     if handle:
         import win32gui, win32con, win32process
         try:
+            if win32gui.IsIconic(handle):
+                win32gui.ShowWindow(handle, win32con.SW_RESTORE)
             fore_hwnd = win32gui.GetForegroundWindow()
             if fore_hwnd == handle:
                 return True
@@ -187,14 +190,14 @@ def focus_window(window) -> bool:
             if fore_thread and target_thread and fore_thread != target_thread:
                 try:
                     win32process.AttachThreadInput(fore_thread, target_thread, True)
-                    win32gui.ShowWindow(handle, win32con.SW_SHOW)
+                    win32gui.ShowWindow(handle, win32con.SW_RESTORE if win32gui.IsIconic(handle) else win32con.SW_SHOW)
                     win32gui.SetForegroundWindow(handle)
                     win32process.AttachThreadInput(fore_thread, target_thread, False)
                 except Exception:
-                    win32gui.ShowWindow(handle, win32con.SW_SHOW)
+                    win32gui.ShowWindow(handle, win32con.SW_RESTORE if win32gui.IsIconic(handle) else win32con.SW_SHOW)
                     win32gui.SetForegroundWindow(handle)
             else:
-                win32gui.ShowWindow(handle, win32con.SW_SHOW)
+                win32gui.ShowWindow(handle, win32con.SW_RESTORE if win32gui.IsIconic(handle) else win32con.SW_SHOW)
                 win32gui.SetForegroundWindow(handle)
             return True
         except Exception:
@@ -215,7 +218,7 @@ def close_window(window) -> bool:
         window.close()
         return True
     except Exception as e:
-        print(f"[WindowManager] Failed to close window: {e}")
+        print(f"[WindowManager] Failed to close window: {e}", file=sys.stderr)
         return False
 
 

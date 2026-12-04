@@ -1,5 +1,6 @@
 import os
 import json
+import sys
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
@@ -43,7 +44,7 @@ CHRONOLOGICAL STEP FLOW & CONTEXT RULES:
 4. Standard Action Parameters:
    - `notepad` agent:
      - `open`: `{{"filepath": "<optional_path_or_filename>"}}`
-     - `type`: `{{"text": "<string>"}}`
+     - `type`: `{{"text": "<string>", "target": "<optional 'existing' or 'new'>"}}` (set `"target": "existing"` only when the user specifies writing in the already opened/current Notepad)
      - `save_as`: `{{"filename": "<filename>", "path": "<optional_folder>"}}`
      - `save`: `{{}}`
      - `close`: `{{}}`
@@ -142,7 +143,7 @@ Format:
                 last_error = e
                 continue
 
-        print(f"[LLMOrchestrator] All Gemini models failed. Last error: {last_error}")
+        print(f"[LLMOrchestrator] All Gemini models failed. Last error: {last_error}", file=sys.stderr)
         return {"message": "Could not parse plan via Gemini LLM.", "actions": []}
 
 if __name__ == "__main__":
