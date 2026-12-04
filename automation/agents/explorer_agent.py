@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
 from typing import Optional
 
@@ -29,6 +30,76 @@ from automation.core import window_manager
 from automation.core import input_handler
 from automation.core import verifier as verify_module
 from automation.agents import explorer_search
+
+
+_REAL_STARTFILE = getattr(os, "startfile", None)
+
+
+def _launch_path(path: str) -> None:
+    """Open `path` with Windows Shell using an STA COM thread so UWP/AppX handlers work from MTA workers."""
+    startfile_fn = getattr(os, "startfile", None)
+    if startfile_fn is not None and startfile_fn is not _REAL_STARTFILE:
+        startfile_fn(path)
+        return
+
+    err: list[BaseException] = []
+
+    def _run_sta():
+        com_inited = False
+        try:
+            import pythoncom
+            pythoncom.CoInitializeEx(pythoncom.COINIT_APARTMENTTHREADED)
+            com_inited = True
+        except Exception:
+            pass
+        try:
+            if startfile_fn is not None:
+                startfile_fn(path)
+            else:
+                raise OSError("os.startfile unavailable")
+        except BaseException as exc:
+            err.append(exc)
+        finally:
+            if com_inited:
+                try:
+                    import pythoncom
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    thread = threading.Thread(target=_run_sta, daemon=True)
+    thread.start()
+    thread.join(timeout=3.0)
+
+    if err:
+        try:
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", path],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:
+            raise err[0]
+
+
+def _copy_to_clipboard(text: str) -> bool:
+    """Copy `text` to the Windows clipboard."""
+    try:
+        import pyperclip
+        pyperclip.copy(text)
+        return True
+    except Exception:
+        pass
+    try:
+        import win32clipboard
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+        return True
+    except Exception:
+        return False
 
 
 class ExplorerAgent(BaseAgent):
@@ -48,6 +119,7 @@ class ExplorerAgent(BaseAgent):
         self._last_search_query: str = ""
         self._pending_choices: list[dict] = []
         self._pending_query: str = ""
+        self._pending_from_disambiguation: bool = False
         try:
             from automation.core.app_map import load_app_map
             from automation.core.resolver import TieredResolver
@@ -77,6 +149,10 @@ Agent `explorer` supports:
 - `create_file`: Creates a new file. Params: `{"file_name": "<string>", "content": "<optional_content>", "path": "<optional_parent_path>"}`.
 - `search`: Searches inside a folder (or across user folders/PC) in File Explorer, inspects visible results with file-type context, and optionally opens the best match. Params: `{"query": "<string>", "path": "<optional_folder_path>", "open_best": <optional_bool>}`.
 - `open_item`: Goes to the target folder (if specified), searches for any file, movie, photo, or document by full or partial name, understands file context, and opens the most reliable match. Params: `{"filename": "<string>", "path": "<optional_folder_path>"}`.
+- `list_items`: Lists files and subfolders in the active or requested folder (and sorts the open File Explorer window if sorting is requested), with `sort_by` (`name`, `date`, `size`, `type`, `created`, `newest`, `oldest`, `largest`, `smallest`), `order` (`asc` or `desc`), `filter` (`all`, `folders`, `files`, category like `images`/`videos`/`documents`, or extension), and `limit`. Params: `{"path": "<optional_folder_path>", "sort_by": "<optional>", "order": "<optional_asc_or_desc>", "filter": "<optional>", "limit": <optional_int>}`.
+- `sort`: Sorts the items inside the live File Explorer window (opening or navigating to `path` if given) by `name`, `date`, `size`, `type`, or `created` in `asc` or `desc` (descending) order. Params: `{"sort_by": "<name|date|size|type|created>", "order": "<optional_asc_or_desc>", "path": "<optional_folder_path>"}`.
+- `get_info`: Returns file size, item count, modified/created timestamps, or free disk space for a file, folder, or drive, and can optionally open the Windows Properties dialog (`Alt+Enter`). Params: `{"target": "<optional_file_folder_or_drive>", "open_dialog": <optional_bool>}`.
+- `copy_path`: Copies the full path of a matched file/folder, the currently selected Explorer item(s), or the active folder to the clipboard. Params: `{"target": "<optional_file_or_folder>"}`.
 - `select_all`: Selects all files/folders in the active directory (Ctrl+A). Params: none.
 - `copy`: Copies selected item(s) to clipboard (Ctrl+C). Params: none.
 - `paste`: Pastes items from clipboard (Ctrl+V). Params: none.
@@ -118,6 +194,39 @@ Agent `explorer` supports:
                     "parameters": {"filename": "string", "path": "string (optional)"},
                     "safety": "safe",
                 },
+                "list_items": {
+                    "description": "List files and subfolders in the active or requested folder (and sort the open File Explorer window when sort_by/order is specified)",
+                    "parameters": {
+                        "path": "string (optional)",
+                        "sort_by": "string (optional)",
+                        "order": "string (optional)",
+                        "filter": "string (optional)",
+                        "limit": "int (optional)",
+                    },
+                    "safety": "safe",
+                },
+                "sort": {
+                    "description": "Sort items inside the File Explorer window by name, date, size, type, or created in ascending or descending order",
+                    "parameters": {
+                        "sort_by": "name|date|size|type|created",
+                        "order": "string (optional)",
+                        "path": "string (optional)",
+                    },
+                    "safety": "safe",
+                },
+                "get_info": {
+                    "description": "Get properties for a file, folder, or drive (size, item count, modified/created timestamps, free disk space) and optionally open the Windows Properties dialog",
+                    "parameters": {
+                        "target": "string (optional)",
+                        "open_dialog": "bool (optional)",
+                    },
+                    "safety": "safe",
+                },
+                "copy_path": {
+                    "description": "Copy the full path of a matched file/folder, the selected item in File Explorer, or the current folder to the clipboard",
+                    "parameters": {"target": "string (optional)"},
+                    "safety": "safe",
+                },
                 "select_all": {
                     "description": "Select all items in the folder",
                     "parameters": {},
@@ -146,27 +255,71 @@ Agent `explorer` supports:
             },
         }
 
+    def _sync_current_path(self, hwnd: int = 0) -> Optional[str]:
+        """Sync `_current_path` with the open File Explorer window's actual folder."""
+        try:
+            windows = explorer_search.get_open_explorer_windows()
+        except Exception:
+            return None
+        if not windows:
+            return None
+        match = None
+        if hwnd:
+            for info in windows:
+                if info.get("hwnd") == hwnd:
+                    match = info
+                    break
+        if match is None:
+            match = windows[0]
+        folder_path = match.get("folder_path")
+        if folder_path and os.path.isdir(folder_path):
+            self._current_path = folder_path
+            return folder_path
+        return None
+
     def get_window(self):
-        """Get or refresh the visible File Explorer window handle."""
+        """Get or refresh the visible File Explorer window handle and sync `_current_path`."""
+        import win32gui
+
+        def _is_explorer_hwnd(hwnd: int) -> bool:
+            try:
+                if not hwnd or not win32gui.IsWindowVisible(hwnd):
+                    return False
+                cls = win32gui.GetClassName(hwnd) or ""
+                wt = (win32gui.GetWindowText(hwnd) or "").strip()
+                return cls == "CabinetWClass" or "file explorer" in wt.lower()
+            except Exception:
+                return False
+
+        fg_hwnd = 0
+        try:
+            fg_hwnd = win32gui.GetForegroundWindow()
+        except Exception:
+            fg_hwnd = 0
+
+        if fg_hwnd and _is_explorer_hwnd(fg_hwnd):
+            if self._window is None or self._window_hwnd(self._window) != fg_hwnd:
+                from pywinauto import Desktop
+                self._window = Desktop(backend="win32").window(handle=fg_hwnd)
+            self._sync_current_path(fg_hwnd)
+            return self._window
+
         if self._window is not None:
             try:
                 if self._window.is_visible():
+                    self._sync_current_path(self._window_hwnd(self._window))
                     return self._window
             except Exception:
                 pass
             self._window = None
 
-        import win32gui
         found_hwnd = None
 
         def enum_cb(hwnd, extra):
             nonlocal found_hwnd
-            if win32gui.IsWindowVisible(hwnd):
-                cls = win32gui.GetClassName(hwnd) or ""
-                wt = (win32gui.GetWindowText(hwnd) or "").strip()
-                if cls == "CabinetWClass" or "file explorer" in wt.lower():
-                    found_hwnd = hwnd
-                    return False
+            if _is_explorer_hwnd(hwnd):
+                found_hwnd = hwnd
+                return False
             return True
 
         try:
@@ -177,6 +330,7 @@ Agent `explorer` supports:
         if found_hwnd:
             from pywinauto import Desktop
             self._window = Desktop(backend="win32").window(handle=found_hwnd)
+            self._sync_current_path(found_hwnd)
             return self._window
 
         return None
@@ -234,7 +388,7 @@ Agent `explorer` supports:
         window = self.get_window()
         if select_item and os.path.exists(folder_or_file):
             subprocess.Popen(f'explorer.exe /select,"{folder_or_file}"')
-            time.sleep(0.5)
+            time.sleep(0.7)
             window = self.get_window()
             if window:
                 window_manager.focus_window(window)
@@ -261,14 +415,20 @@ Agent `explorer` supports:
 
         if os.path.exists(cand.path):
             self._current_path = os.path.dirname(cand.path) or self._current_path
-            self._show_in_explorer(cand.path, select_item=True)
-            os.startfile(cand.path)
+            try:
+                self._show_in_explorer(cand.path, select_item=True)
+            except Exception:
+                pass
+            _launch_path(cand.path)
             return f"Opened '{cand.name}' ({cand.path})"
 
         raise FileNotFoundError(f"Matched item '{cand.name}' is not accessible at '{cand.path}'")
 
     def _open_or_clarify(self, ranked: list[explorer_search.SearchCandidate], query: str, action_name: str, start_time: float) -> dict:
         """Open the top match when unambiguous, or ask the user to choose among close candidates."""
+        existing = [c for c in ranked if os.path.exists(c.path)]
+        if existing:
+            ranked = existing
         self._last_search_results = ranked
         self._last_search_query = query
         close = explorer_search.needs_disambiguation(ranked)
@@ -276,6 +436,7 @@ Agent `explorer` supports:
             options = [{**c.to_dict(), "index": idx} for idx, c in enumerate(close, 1)]
             self._pending_choices = options
             self._pending_query = query
+            self._pending_from_disambiguation = True
             question = explorer_search.format_disambiguation_question(query, close)
             return {
                 "status": "needs_clarification",
@@ -291,6 +452,7 @@ Agent `explorer` supports:
             }
 
         self._pending_choices = []
+        self._pending_from_disambiguation = False
         best = ranked[0]
         details = self._open_candidate(best)
         return {
@@ -305,10 +467,24 @@ Agent `explorer` supports:
         """If pending disambiguation options exist and `answer` selects one, open it and clear pending state."""
         if not answer or not self._pending_choices:
             return None
+        if not self._pending_from_disambiguation:
+            # For choices populated by list_items/sort, only resolve ordinals ("first", "2", "last") or exact item names
+            cleaned = re.sub(r"[^\w\s.\-]", " ", answer.lower()).strip()
+            toks = [t for t in cleaned.split() if t]
+            is_ordinal = "last" in toks or any(t in explorer_search._ORDINAL_MAP for t in toks)
+            if not is_ordinal:
+                exact = any(
+                    cleaned == opt.get("name", "").lower()
+                    or cleaned == os.path.splitext(opt.get("name", "").lower())[0]
+                    for opt in self._pending_choices
+                )
+                if not exact:
+                    return None
         chosen = explorer_search.resolve_choice(answer, self._pending_choices)
         if not chosen:
             return None
         self._pending_choices = []
+        self._pending_from_disambiguation = False
         cand = explorer_search.SearchCandidate(
             path=chosen["path"],
             name=chosen["name"],
@@ -323,6 +499,53 @@ Agent `explorer` supports:
             "data": {"opened": cand.to_dict()},
             "duration_ms": int((time.time() - start_time) * 1000),
         }
+
+    def _resolve_target_path(self, target: str) -> Optional[str]:
+        """Resolve a user-supplied file, folder, or drive reference to an existing path."""
+        raw = (target or "").strip()
+        if not raw:
+            if self._current_path and os.path.exists(self._current_path):
+                return self._current_path
+            return os.path.expanduser("~")
+
+        expanded = os.path.expandvars(os.path.expanduser(raw.strip("'\"")))
+        if re.fullmatch(r"[a-zA-Z]:", expanded):
+            expanded += "\\"
+        if os.path.exists(expanded):
+            return os.path.abspath(expanded)
+
+        resolved_dir = explorer_search.resolve_folder(
+            raw,
+            current_path=self._current_path,
+            last_created=ExplorerAgent.get_last_created_folder(),
+        )
+        leaf_name = os.path.basename(raw.rstrip("\\/").replace("/", "\\")).lower()
+        is_exact_folder = bool(
+            resolved_dir
+            and (
+                os.path.basename(resolved_dir).lower() == leaf_name
+                or leaf_name in explorer_search.get_known_folders()
+                or leaf_name in explorer_search.FOLDER_ALIASES
+                or re.fullmatch(r"[a-zA-Z]\s*(?:drive|:)?", leaf_name)
+            )
+        )
+        if resolved_dir and os.path.isdir(resolved_dir) and is_exact_folder:
+            return resolved_dir
+
+        hwnd = self._window_hwnd(self.get_window())
+        ranked = explorer_search.search_and_rank(
+            raw,
+            current_path=self._current_path,
+            last_created=ExplorerAgent.get_last_created_folder(),
+            explorer_hwnd=hwnd,
+            prefer_files=True,
+        )
+        if ranked and (not resolved_dir or ranked[0].score >= 65.0):
+            return ranked[0].path
+
+        if resolved_dir and os.path.exists(resolved_dir):
+            return resolved_dir
+        return None
 
     def execute(self, action: str, params: dict | None = None) -> dict:
         """Execute action on File Explorer."""
@@ -441,6 +664,7 @@ Agent `explorer` supports:
                 }
 
             elif action_lower in ("create_folder", "new_folder", "mkdir"):
+                window = self.get_window()
                 folder_name = params.get("folder_name", params.get("name", "New Folder"))
                 folder_name = re.sub(r"^(?:named\s+|called\s+)", "", folder_name, flags=re.IGNORECASE).strip()
                 
@@ -451,7 +675,6 @@ Agent `explorer` supports:
                 os.makedirs(full_folder_path, exist_ok=True)
                 ExplorerAgent._last_created_folder = full_folder_path
 
-                window = self.get_window()
                 if window:
                     window_manager.focus_window(window)
                     # Refresh active Explorer window (F5) so single new folder appears
@@ -471,6 +694,7 @@ Agent `explorer` supports:
                 }
 
             elif action_lower in ("create_file", "new_file", "touch"):
+                window = self.get_window()
                 file_name = params.get("file_name", params.get("name", "new_file.txt"))
                 file_name = re.sub(r"^(?:named\s+|called\s+)", "", file_name, flags=re.IGNORECASE).strip()
                 if not os.path.splitext(file_name)[1]:
@@ -495,7 +719,6 @@ Agent `explorer` supports:
                         f.write(content)
                     details = f"Created file '{full_file_path}' on Desktop (System folder '{target_dir}' is write-protected without Admin privileges)"
 
-                window = self.get_window()
                 if window:
                     window_manager.focus_window(window)
                     # Refresh active Explorer window (F5) so new file appears immediately
@@ -616,7 +839,10 @@ Agent `explorer` supports:
                     return self._open_or_clarify(self._last_search_results, self._last_search_query, "open_item", start_time)
 
                 if filename:
-                    if not folder_param:
+                    if not folder_param or any(
+                        tok in explorer_search._ORDINAL_MAP or tok == "last"
+                        for tok in re.sub(r"[^\w\s.\-]", " ", filename.lower()).split()
+                    ):
                         picked = self._resolve_pending_choice(filename, "open_item", start_time)
                         if picked is not None:
                             return picked
@@ -687,6 +913,22 @@ Agent `explorer` supports:
                 # No filename and no prior search results -> open currently selected item in Explorer UI
                 window = self.get_window()
                 if window:
+                    selected = explorer_search.get_selected_explorer_paths(self._window_hwnd(window))
+                    if selected:
+                        sel_path = selected[0]
+                        cand = explorer_search.SearchCandidate(
+                            path=sel_path,
+                            name=os.path.basename(sel_path) or sel_path,
+                            is_dir=os.path.isdir(sel_path),
+                        )
+                        details = self._open_candidate(cand)
+                        return {
+                            "status": "success",
+                            "action": "open_item",
+                            "details": details,
+                            "data": {"opened": cand.to_dict()},
+                            "duration_ms": int((time.time() - start_time) * 1000),
+                        }
                     window_manager.focus_window(window)
                     input_handler.send_key("enter")
                     return {
@@ -751,6 +993,237 @@ Agent `explorer` supports:
                     "status": "success",
                     "action": "delete",
                     "details": "Triggered delete action in File Explorer",
+                    "duration_ms": int((time.time() - start_time) * 1000),
+                }
+
+            elif action_lower in ("list_items", "list", "ls", "dir", "list_files", "list_folder", "sort", "sort_items", "sort_by", "order"):
+                is_sort_action = action_lower in ("sort", "sort_items", "sort_by", "order")
+                window = self.get_window()
+                raw_path = str(params.get("path", params.get("folder", "")) or "").strip()
+                has_explicit_sort = is_sort_action or bool(params.get("sort_by") or params.get("sort") or params.get("order") or params.get("direction"))
+                sort_by = str(params.get("sort_by", params.get("sort", "")) or ("name" if not is_sort_action else "")).strip()
+                order = str(params.get("order", params.get("direction", "")) or "").strip()
+                filter_by = str(params.get("filter", params.get("item_type", params.get("kind", "all"))) or "all").strip()
+                if params.get("folders_only"):
+                    filter_by = "folders"
+                elif params.get("files_only"):
+                    filter_by = "files"
+                try:
+                    limit = int(params.get("limit") or 25)
+                except (TypeError, ValueError):
+                    limit = 25
+
+                if raw_path:
+                    target_dir = explorer_search.resolve_folder(
+                        raw_path,
+                        current_path=self._current_path,
+                        last_created=ExplorerAgent.get_last_created_folder(),
+                    )
+                    if not target_dir or not os.path.isdir(target_dir):
+                        return {
+                            "status": "failure",
+                            "action": "sort" if is_sort_action else "list_items",
+                            "details": f"Could not find folder '{raw_path}'",
+                            "duration_ms": int((time.time() - start_time) * 1000),
+                        }
+                else:
+                    target_dir = self._current_path if os.path.isdir(self._current_path) else os.path.expanduser("~")
+
+                # If sorting in File Explorer (explicit sort action, or list_items while Explorer is open with sort requested)
+                sorted_ui_info = None
+                if is_sort_action:
+                    if not window or (raw_path and os.path.normcase(self._current_path) != os.path.normcase(target_dir)):
+                        self._current_path = target_dir
+                        self._show_in_explorer(target_dir)
+                        window = self.get_window()
+                    if window:
+                        window_manager.focus_window(window)
+                    sorted_ui_info = explorer_search.sort_explorer_window(
+                        self._window_hwnd(window),
+                        sort_by=sort_by,
+                        order=order,
+                    )
+                    if not sort_by:
+                        sort_by = sorted_ui_info["sort_by"]
+                        order = sorted_ui_info["order"]
+                elif has_explicit_sort and window is not None:
+                    if raw_path and os.path.normcase(self._current_path) != os.path.normcase(target_dir):
+                        self._current_path = target_dir
+                        self._show_in_explorer(target_dir)
+                        window = self.get_window()
+                    sorted_ui_info = explorer_search.sort_explorer_window(
+                        self._window_hwnd(window),
+                        sort_by=sort_by,
+                        order=order,
+                    )
+
+                listing = explorer_search.list_directory_items(
+                    target_dir,
+                    sort_by=sort_by or "name",
+                    filter_by=filter_by,
+                    limit=limit,
+                    order=order,
+                )
+                folder_label = os.path.basename(listing["path"]) or listing["path"]
+                self._pending_choices = [
+                    {**it, "folder": os.path.dirname(it["path"]), "index": idx}
+                    for idx, it in enumerate(listing["items"][:10], 1)
+                ]
+                self._pending_query = folder_label
+                self._pending_from_disambiguation = False
+
+                if sorted_ui_info is not None:
+                    listing["sorted_in_explorer"] = bool(sorted_ui_info.get("applied"))
+                    listing["sort_columns"] = sorted_ui_info.get("sort_columns", "")
+
+                order_word = "descending" if listing["order"] == "desc" else "ascending"
+                if listing["total_count"] == 0:
+                    if is_sort_action and sorted_ui_info and sorted_ui_info.get("applied"):
+                        details = f"Sorted '{folder_label}' in File Explorer by {listing['sort_by']} ({order_word}); folder is empty."
+                    elif listing["filter"] != "all":
+                        details = f"No items matching filter '{listing['filter']}' in '{folder_label}' ({listing['path']})."
+                    else:
+                        details = f"Folder '{folder_label}' ({listing['path']}) is empty."
+                else:
+                    preview = []
+                    for it in listing["items"][:8]:
+                        if it["is_dir"]:
+                            preview.append(f"{it['name']}/")
+                        elif listing["sort_by"] == "size" and it["size_human"]:
+                            preview.append(f"{it['name']} ({it['size_human']})")
+                        elif listing["sort_by"] in ("date", "created") and it["modified"]:
+                            preview.append(f"{it['name']} ({it['modified']})")
+                        else:
+                            preview.append(it["name"])
+                    more = f", ... (+{listing['total_count'] - len(preview)} more)" if listing["total_count"] > len(preview) else ""
+                    if is_sort_action:
+                        prefix = (
+                            f"Sorted '{folder_label}' in File Explorer by {listing['sort_by']} ({order_word})"
+                            if (sorted_ui_info and sorted_ui_info.get("applied"))
+                            else f"Sorted '{folder_label}' listing by {listing['sort_by']} ({order_word})"
+                        )
+                        details = f"{prefix}: {', '.join(preview)}{more}"
+                    else:
+                        sort_note = f", sorted by {listing['sort_by']} {order_word}" if has_explicit_sort else ""
+                        ui_note = " in File Explorer" if (sorted_ui_info and sorted_ui_info.get("applied")) else ""
+                        details = (
+                            f"{folder_label} ({listing['total_count']} matching; "
+                            f"{listing['folder_count']} folders, {listing['file_count']} files{sort_note}{ui_note}): "
+                            f"{', '.join(preview)}{more}"
+                        )
+
+                return {
+                    "status": "success",
+                    "action": "sort" if is_sort_action else "list_items",
+                    "details": details,
+                    "data": listing,
+                    "duration_ms": int((time.time() - start_time) * 1000),
+                }
+
+            elif action_lower in ("get_info", "properties", "info", "details", "stat", "disk_space"):
+                self.get_window()
+                raw_target = str(
+                    params.get("target", params.get("path", params.get("filename", params.get("name", params.get("query", ""))))) or ""
+                ).strip()
+                open_dialog = bool(params.get("open_dialog", False))
+
+                resolved_path = self._resolve_target_path(raw_target)
+                if not resolved_path or not os.path.exists(resolved_path):
+                    return {
+                        "status": "failure",
+                        "action": "get_info",
+                        "details": f"Could not find file, folder, or drive matching '{raw_target}'",
+                        "duration_ms": int((time.time() - start_time) * 1000),
+                    }
+
+                info = explorer_search.inspect_path_info(resolved_path)
+                if info["kind"] == "drive":
+                    details = (
+                        f"Drive {info['path']}: {info.get('disk_free_human', '?')} free of "
+                        f"{info.get('disk_total_human', '?')} ({info.get('disk_used_percent', 0)}% used); "
+                        f"{info.get('item_count', 0)} top-level items "
+                        f"({info.get('folder_count', 0)} folders, {info.get('file_count', 0)} files)."
+                    )
+                elif info["kind"] == "folder":
+                    approx = "+" if info.get("size_truncated") else ""
+                    disk_note = f", {info['disk_free_human']} free on drive" if info.get("disk_free_human") else ""
+                    details = (
+                        f"Folder '{info['name']}' ({info['path']}): {info['size_human']}{approx}, "
+                        f"{info['item_count']} items ({info['folder_count']} folders, {info['file_count']} files), "
+                        f"modified {info['modified']}, created {info['created']}{disk_note}."
+                    )
+                else:
+                    details = (
+                        f"File '{info['name']}' ({info['path']}): {info['size_human']} ({info['size_bytes']} bytes), "
+                        f"modified {info['modified']}, created {info['created']}."
+                    )
+
+                if open_dialog:
+                    self._show_in_explorer(resolved_path, select_item=not info.get("is_drive"))
+                    window = self.get_window()
+                    if window:
+                        window_manager.focus_window(window)
+                    input_handler.send_hotkey("alt", "enter")
+                    details += " Opened Properties dialog."
+
+                return {
+                    "status": "success",
+                    "action": "get_info",
+                    "details": details,
+                    "data": info,
+                    "duration_ms": int((time.time() - start_time) * 1000),
+                }
+
+            elif action_lower in ("copy_path", "copy_full_path", "get_path"):
+                window = self.get_window()
+                raw_target = str(
+                    params.get("target", params.get("filename", params.get("path", params.get("name", params.get("query", ""))))) or ""
+                ).strip()
+
+                if raw_target:
+                    resolved = self._resolve_target_path(raw_target)
+                    if not resolved or not os.path.exists(resolved):
+                        return {
+                            "status": "failure",
+                            "action": "copy_path",
+                            "details": f"Could not find file or folder matching '{raw_target}'",
+                            "duration_ms": int((time.time() - start_time) * 1000),
+                        }
+                    paths = [os.path.abspath(resolved)]
+                else:
+                    hwnd = self._window_hwnd(window)
+                    selected = explorer_search.get_selected_explorer_paths(hwnd)
+                    if selected:
+                        paths = selected
+                    elif self._current_path and os.path.exists(self._current_path):
+                        paths = [os.path.abspath(self._current_path)]
+                    else:
+                        return {
+                            "status": "failure",
+                            "action": "copy_path",
+                            "details": "No file, folder, or active File Explorer path available to copy",
+                            "duration_ms": int((time.time() - start_time) * 1000),
+                        }
+
+                clipboard_text = "\n".join(paths)
+                if not _copy_to_clipboard(clipboard_text):
+                    return {
+                        "status": "failure",
+                        "action": "copy_path",
+                        "details": f"Failed to copy '{clipboard_text}' to clipboard",
+                        "duration_ms": int((time.time() - start_time) * 1000),
+                    }
+
+                details = (
+                    f"Copied path '{paths[0]}' to clipboard"
+                    if len(paths) == 1
+                    else f"Copied {len(paths)} paths to clipboard (first: '{paths[0]}')"
+                )
+                return {
+                    "status": "success",
+                    "action": "copy_path",
+                    "details": details,
+                    "data": {"path": paths[0], "paths": paths},
                     "duration_ms": int((time.time() - start_time) * 1000),
                 }
 

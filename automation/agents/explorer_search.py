@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from difflib import SequenceMatcher
 import os
 import re
+import shutil
 import time
 from typing import Iterable, Optional
 from urllib.parse import unquote, urlparse
@@ -412,6 +414,39 @@ def navigate_explorer_window(hwnd: int, target_path: str) -> bool:
     return False
 
 
+def get_selected_explorer_paths(hwnd: int = 0) -> list[str]:
+    """Return full paths of currently selected items in an open File Explorer window."""
+    paths: list[str] = []
+    for info in get_open_explorer_windows():
+        if hwnd and info.get("hwnd") != hwnd:
+            continue
+        if info.get("selected_paths"):
+            for p in info["selected_paths"]:
+                if p and os.path.exists(p):
+                    paths.append(os.path.abspath(p))
+            if paths:
+                return paths
+        win = info.get("shell_window")
+        if win is None:
+            continue
+        try:
+            doc = getattr(win, "Document", None)
+            if doc is None:
+                continue
+            selected = doc.SelectedItems()
+            count = int(getattr(selected, "Count", 0) or 0)
+            for idx in range(min(count, 200)):
+                it = selected.Item(idx)
+                it_path = (getattr(it, "Path", "") or "").strip()
+                if it_path and os.path.exists(it_path):
+                    paths.append(os.path.abspath(it_path))
+        except Exception:
+            continue
+        if paths:
+            return paths
+    return paths
+
+
 def _read_uia_explorer_items(hwnd: int = 0) -> list[SearchCandidate]:
     """Fallback UIA reader for visible items in an active File Explorer window (e.g. search-ms results)."""
     candidates: list[SearchCandidate] = []
@@ -728,6 +763,35 @@ def search_and_rank(
     pool: dict[str, SearchCandidate] = {}
 
     def add_candidate(cand: SearchCandidate):
+        if cand.source == "explorer_ui" and not os.path.isabs(cand.path):
+            # Upgrade matching real candidate already in pool rather than adding a pathless UI label
+            cand_low = cand.name.lower()
+            for existing in pool.values():
+                ex_low = existing.name.lower()
+                if ex_low == cand_low or os.path.splitext(ex_low)[0] == cand_low:
+                    existing.source = "explorer_ui"
+                    return
+            # Try resolving relative to active/requested folder before discarding
+            base_dir = resolved_folder or (current_path if current_path and os.path.isdir(current_path) else "")
+            if base_dir:
+                direct = os.path.join(base_dir, cand.name)
+                if os.path.exists(direct):
+                    cand.path = os.path.abspath(direct)
+                    cand.is_dir = os.path.isdir(cand.path)
+                else:
+                    try:
+                        with os.scandir(base_dir) as it:
+                            for entry in it:
+                                if os.path.splitext(entry.name)[0].lower() == cand_low:
+                                    cand.path = entry.path
+                                    cand.name = entry.name
+                                    cand.is_dir = entry.is_dir(follow_symlinks=False)
+                                    break
+                    except OSError:
+                        pass
+            if not os.path.isabs(cand.path) or not os.path.exists(cand.path):
+                return
+
         key = os.path.normcase(os.path.abspath(cand.path)) if os.path.isabs(cand.path) else cand.name.lower()
         existing = pool.get(key)
         if existing is None:
@@ -864,7 +928,7 @@ def resolve_choice(answer: str, options: list[dict]) -> Optional[dict]:
         return options[-1]
 
     for tok in tokens:
-        if tok in _ORDINAL_MAP:
+        if tok in _ORDINAL_MAP and tok != "one":
             idx = _ORDINAL_MAP[tok]
             if 0 <= idx < len(options):
                 return options[idx]
@@ -874,8 +938,398 @@ def resolve_choice(answer: str, options: list[dict]) -> Optional[dict]:
     best_hits = 0
     for opt in options:
         haystack = f"{opt.get('name', '')} {opt.get('folder', '')}".lower()
-        hits = sum(1 for tok in tokens if len(tok) >= 2 and tok in haystack)
+        hits = sum(1 for tok in tokens if len(tok) >= 2 and tok != "one" and tok in haystack)
         if hits > best_hits:
             best_hits = hits
             best_opt = opt
-    return best_opt if best_hits > 0 else None
+    if best_hits > 0:
+        return best_opt
+
+    if "one" in tokens:
+        return options[0]
+    return None
+
+
+_LIST_SKIP_NAMES = {"desktop.ini", "thumbs.db", "$recycle.bin", "system volume information"}
+
+
+def format_bytes(size: int) -> str:
+    """Format a byte count as a human-readable string."""
+    val = float(max(0, size))
+    if val < 1024:
+        return f"{int(val)} B"
+    for unit in ("KB", "MB", "GB", "TB"):
+        val /= 1024.0
+        if val < 1024.0 or unit == "TB":
+            fmt = f"{val:.1f}" if unit in ("KB", "MB") else f"{val:.2f}"
+            return f"{fmt} {unit}"
+    return f"{int(size)} B"
+
+
+def _resolve_filter_category(filter_by: str) -> tuple[str, Optional[str], Optional[str]]:
+    """Classify `filter_by` into (mode, category, ext). mode in {'all','folders','files','category','ext'}."""
+    raw = (filter_by or "").strip().lower()
+    if not raw or raw in ("all", "*"):
+        return "all", None, None
+    if raw in ("folder", "folders", "folders_only", "folders-only", "dir", "dirs", "directory", "directories"):
+        return "folders", None, None
+    if raw in ("file", "files", "files_only", "files-only"):
+        return "files", None, None
+
+    # Direct category names or keyword plurals ("photos", "screenshots", "videos", "code", etc.)
+    if raw in CATEGORY_EXTENSIONS:
+        return "category", raw, None
+    singular = raw.rstrip("s") if len(raw) > 3 else raw
+    for cat, keywords in CATEGORY_KEYWORDS.items():
+        if raw in keywords or singular in keywords:
+            return "category", cat, None
+    if raw in ("code", "scripts", "source"):
+        return "category", "code", None
+
+    ext = raw if raw.startswith(".") else f".{raw}"
+    if re.fullmatch(r"\.[a-z0-9]{1,8}", ext):
+        return "ext", None, ext
+    return "all", None, None
+
+
+_SHELL_SORT_PROPS: dict[str, str] = {
+    "name": "System.ItemNameDisplay",
+    "date": "System.DateModified",
+    "created": "System.DateCreated",
+    "size": "System.Size",
+    "type": "System.ItemTypeText",
+}
+
+_PROP_TO_SORT_KEY = {v.lower(): k for k, v in _SHELL_SORT_PROPS.items()}
+
+
+def parse_sort_spec(sort_by: str = "name", order: str = "", default_key: str = "name") -> tuple[str, str]:
+    """Parse user/model `sort_by` and `order` into canonical `(sort_key, 'asc'|'desc')`."""
+    raw_sort = (sort_by or "").strip().lower()
+    raw_order = (order or "").strip().lower()
+
+    detected_order: Optional[str] = None
+    for token in (raw_order, raw_sort):
+        if not token:
+            continue
+        if any(w in token for w in ("descending", "desc", "reverse", "z to a", "z-a", "high to low", "newest first", "largest first")):
+            detected_order = "desc"
+            break
+        if any(w in token for w in ("ascending", "asc", "a to z", "a-z", "low to high", "oldest first", "smallest first")):
+            detected_order = "asc"
+            break
+
+    clean_sort = re.sub(
+        r"\b(?:in\s+)?(?:descending|ascending|desc|asc|order|reverse|z\s*to\s*a|a\s*to\s*z|z-a|a-z)\b",
+        " ",
+        raw_sort,
+    )
+    clean_sort = re.sub(r"\s+", " ", clean_sort).strip()
+
+    if not clean_sort:
+        key = default_key if default_key in _SHELL_SORT_PROPS else "name"
+        default_dir = "desc" if key in ("date", "created", "size") and not detected_order else "asc"
+        return key, detected_order or default_dir
+
+    if clean_sort in ("newest", "recent", "latest"):
+        return "date", detected_order or "desc"
+    if clean_sort in ("oldest",):
+        return "date", detected_order or "asc"
+    if clean_sort in ("date", "modified", "date modified", "time", "mtime"):
+        return "date", detected_order or "desc"
+    if clean_sort in ("created", "date created", "ctime"):
+        return "created", detected_order or "desc"
+    if clean_sort in ("largest", "biggest"):
+        return "size", detected_order or "desc"
+    if clean_sort in ("smallest",):
+        return "size", detected_order or "asc"
+    if clean_sort in ("size",):
+        return "size", detected_order or "desc"
+    if clean_sort in ("type", "kind", "extension", "ext"):
+        return "type", detected_order or "asc"
+
+    return "name", detected_order or "asc"
+
+
+def sort_explorer_window(hwnd: int = 0, sort_by: str = "", order: str = "") -> dict:
+    """Sort an open Windows File Explorer window in-place via Shell COM `Document.SortColumns`."""
+    windows = get_open_explorer_windows()
+    target_win = None
+    for info in windows:
+        if hwnd and info.get("hwnd") != hwnd:
+            continue
+        target_win = info
+        break
+    if target_win is None and windows:
+        target_win = windows[0]
+
+    default_key = "name"
+    doc = None
+    if target_win is not None:
+        shell_win = target_win.get("shell_window")
+        doc = getattr(shell_win, "Document", None) if shell_win is not None else None
+        if doc is not None:
+            try:
+                cur_cols = str(getattr(doc, "SortColumns", "") or "").lower()
+                for prop_low, key_name in _PROP_TO_SORT_KEY.items():
+                    if prop_low in cur_cols:
+                        default_key = key_name
+                        break
+            except Exception:
+                pass
+
+    norm_key, norm_order = parse_sort_spec(sort_by, order, default_key=default_key)
+    prop = _SHELL_SORT_PROPS[norm_key]
+    sign = "-" if norm_order == "desc" else ""
+    desired_spec = f"prop:{sign}{prop};"
+
+    if doc is None:
+        return {"applied": False, "sort_by": norm_key, "order": norm_order, "sort_columns": desired_spec}
+
+    candidates = [desired_spec] if norm_order == "desc" else [desired_spec, f"prop:+{prop};"]
+    for spec in candidates:
+        try:
+            doc.SortColumns = spec
+            actual = str(getattr(doc, "SortColumns", "") or "")
+            actual_low = actual.lower()
+            if prop.lower() in actual_low:
+                has_minus = f"-{prop}".lower() in actual_low
+                if (norm_order == "desc" and has_minus) or (norm_order == "asc" and not has_minus):
+                    return {
+                        "applied": True,
+                        "sort_by": norm_key,
+                        "order": norm_order,
+                        "sort_columns": actual or spec,
+                    }
+        except Exception:
+            continue
+
+    return {"applied": False, "sort_by": norm_key, "order": norm_order, "sort_columns": desired_spec}
+
+
+def list_directory_items(
+    folder: str,
+    sort_by: str = "name",
+    filter_by: str = "all",
+    limit: int = 25,
+    order: str = "",
+) -> dict:
+    """List files and subfolders in `folder` with filtering and sorting."""
+    abs_folder = os.path.abspath(folder)
+    if not os.path.isdir(abs_folder):
+        raise NotADirectoryError(f"Not a directory: '{folder}'")
+
+    mode, cat, ext_filter = _resolve_filter_category(filter_by)
+    entries: list[dict] = []
+    folder_count = 0
+    file_count = 0
+
+    with os.scandir(abs_folder) as it:
+        for entry in it:
+            low = entry.name.lower()
+            if low in _LIST_SKIP_NAMES or low.startswith("~$"):
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                st = entry.stat(follow_symlinks=False)
+                mtime = float(st.st_mtime)
+                ctime = float(st.st_ctime)
+                size = 0 if is_dir else int(st.st_size)
+            except OSError:
+                continue
+
+            if is_dir:
+                folder_count += 1
+            else:
+                file_count += 1
+
+            ext = "" if is_dir else os.path.splitext(entry.name)[1].lower()
+            if mode == "folders" and not is_dir:
+                continue
+            if mode == "files" and is_dir:
+                continue
+            if mode == "category":
+                if is_dir or ext not in CATEGORY_EXTENSIONS.get(cat or "", set()):
+                    continue
+            if mode == "ext":
+                if is_dir or ext != ext_filter:
+                    continue
+
+            kind = "folder" if is_dir else (_extension_category(ext) or "file")
+            modified = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M") if mtime else ""
+            entries.append({
+                "name": entry.name,
+                "path": entry.path,
+                "is_dir": is_dir,
+                "ext": ext,
+                "kind": kind,
+                "size": size,
+                "size_human": "" if is_dir else format_bytes(size),
+                "mtime": mtime,
+                "ctime": ctime,
+                "modified": modified,
+            })
+
+    norm_key, norm_order = parse_sort_spec(sort_by, order)
+    desc = norm_order == "desc"
+    if norm_key == "date":
+        entries.sort(key=lambda x: (x["mtime"], x["name"].lower()), reverse=desc)
+    elif norm_key == "created":
+        entries.sort(key=lambda x: (x["ctime"], x["name"].lower()), reverse=desc)
+    elif norm_key == "size":
+        if desc:
+            entries.sort(key=lambda x: (not x["is_dir"], x["size"], x["name"].lower()), reverse=True)
+        else:
+            entries.sort(key=lambda x: (x["is_dir"], x["size"], x["name"].lower()))
+    elif norm_key == "type":
+        entries.sort(key=lambda x: (x["kind"], x["ext"], x["name"].lower()), reverse=desc)
+    else:
+        # Match Windows Explorer: keep folders grouped before files in both A-Z and Z-A
+        entries.sort(key=lambda x: x["name"].lower(), reverse=desc)
+        entries.sort(key=lambda x: not x["is_dir"])
+
+    eff_limit = 25 if not limit or limit <= 0 else min(int(limit), 200)
+    shown = entries[:eff_limit]
+    return {
+        "path": abs_folder,
+        "total_count": len(entries),
+        "folder_count": folder_count,
+        "file_count": file_count,
+        "returned_count": len(shown),
+        "sort_by": norm_key,
+        "order": norm_order,
+        "filter": (filter_by or "all").strip().lower() or "all",
+        "items": shown,
+    }
+
+
+def inspect_path_info(
+    target_path: str,
+    max_walk_seconds: float = 0.8,
+    max_walk_entries: int = 10000,
+) -> dict:
+    """Return size, item count, timestamps, and disk space info for a file, folder, or drive."""
+    abs_path = os.path.abspath(target_path)
+    if not os.path.exists(abs_path):
+        raise FileNotFoundError(f"Path does not exist: '{target_path}'")
+
+    st = os.stat(abs_path)
+    modified_dt = datetime.fromtimestamp(st.st_mtime)
+    created_dt = datetime.fromtimestamp(st.st_ctime)
+    is_drive = bool(re.fullmatch(r"[A-Za-z]:\\?", abs_path))
+
+    info: dict = {
+        "path": abs_path,
+        "name": abs_path if is_drive else (os.path.basename(abs_path) or abs_path),
+        "is_dir": os.path.isdir(abs_path),
+        "is_drive": is_drive,
+        "modified": modified_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "created": created_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "modified_iso": modified_dt.isoformat(timespec="seconds"),
+        "created_iso": created_dt.isoformat(timespec="seconds"),
+    }
+
+    try:
+        usage = shutil.disk_usage(abs_path)
+        used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total else 0.0
+        info.update({
+            "disk_total_bytes": usage.total,
+            "disk_used_bytes": usage.used,
+            "disk_free_bytes": usage.free,
+            "disk_total_human": format_bytes(usage.total),
+            "disk_used_human": format_bytes(usage.used),
+            "disk_free_human": format_bytes(usage.free),
+            "disk_used_percent": used_pct,
+        })
+    except OSError:
+        pass
+
+    if is_drive:
+        direct_folders = 0
+        direct_files = 0
+        try:
+            with os.scandir(abs_path) as it:
+                for entry in it:
+                    if entry.name.lower() in _LIST_SKIP_NAMES:
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            direct_folders += 1
+                        else:
+                            direct_files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        info.update({
+            "kind": "drive",
+            "folder_count": direct_folders,
+            "file_count": direct_files,
+            "item_count": direct_folders + direct_files,
+        })
+        return info
+
+    if os.path.isdir(abs_path):
+        direct_folders = 0
+        direct_files = 0
+        total_size = 0
+        total_folders = 0
+        total_files = 0
+        truncated = False
+        deadline = time.monotonic() + max_walk_seconds
+        seen_entries = 0
+        queue = [abs_path]
+
+        while queue:
+            if time.monotonic() >= deadline or seen_entries >= max_walk_entries:
+                truncated = True
+                break
+            cur = queue.pop(0)
+            is_root = cur == abs_path
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        seen_entries += 1
+                        if time.monotonic() >= deadline or seen_entries >= max_walk_entries:
+                            truncated = True
+                            break
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                total_folders += 1
+                                if is_root:
+                                    direct_folders += 1
+                                queue.append(entry.path)
+                            else:
+                                total_files += 1
+                                if is_root:
+                                    direct_files += 1
+                                total_size += int(entry.stat(follow_symlinks=False).st_size)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+        info.update({
+            "kind": "folder",
+            "size_bytes": total_size,
+            "size_human": format_bytes(total_size),
+            "size_truncated": truncated,
+            "direct_folder_count": direct_folders,
+            "direct_file_count": direct_files,
+            "direct_item_count": direct_folders + direct_files,
+            "folder_count": total_folders,
+            "file_count": total_files,
+            "item_count": total_folders + total_files,
+        })
+        return info
+
+    ext = os.path.splitext(abs_path)[1].lower()
+    size_bytes = int(st.st_size)
+    info.update({
+        "kind": _extension_category(ext) or "file",
+        "ext": ext,
+        "size_bytes": size_bytes,
+        "size_human": format_bytes(size_bytes),
+        "readonly": not os.access(abs_path, os.W_OK),
+    })
+    return info
