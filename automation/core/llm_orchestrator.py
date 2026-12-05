@@ -1,15 +1,6 @@
 import os
 import json
-from google import genai
-from google.genai import types
-from dotenv import load_dotenv
-
-load_dotenv()
-
-from automation.core.registry import registry
-
-import os
-import json
+import sys
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
@@ -35,7 +26,7 @@ class LLMOrchestrator:
         # System instructions to enforce the JSON structure for the agents
         self.system_instruction = f"""
 You are the Orchestrator for AURA (Agentic UI Routing Assistant).
-Your job is to translate the user's natural language request into an ordered sequence of JSON actions for desktop automation agents (Notepad and File Explorer).
+Your job is to translate the user's natural language request into an ordered sequence of JSON actions for AURA's desktop and browser automation agents.
 
 Available Agents and their capabilities:
 {capabilities}
@@ -53,14 +44,15 @@ CHRONOLOGICAL STEP FLOW & CONTEXT RULES:
 4. Standard Action Parameters:
    - `notepad` agent:
      - `open`: `{{"filepath": "<optional_path_or_filename>"}}`
-     - `type`: `{{"text": "<string>"}}`
+     - `type`: `{{"text": "<string>", "target": "<optional 'existing' or 'new'>"}}` (set `"target": "existing"` only when the user specifies writing in the already opened/current Notepad)
      - `save_as`: `{{"filename": "<filename>", "path": "<optional_folder>"}}`
      - `save`: `{{}}`
      - `close`: `{{}}`
    - `explorer` agent:
-     - `open`: `{{"path": "<optional_folder>"}}`
+     - `open`: `{{"path": "<optional_folder_or_file>"}}`
      - `navigate`: `{{"path": "<folder_name_or_path>"}}`
-     - `open_item`: `{{"filename": "<filename_or_path>"}}`
+     - `search`: `{{"query": "<string>", "path": "<optional_folder>", "open_best": <optional_bool>}}`
+     - `open_item`: `{{"filename": "<full_or_partial_name_with_context>", "path": "<optional_folder>"}}`
      - `create_folder`: `{{"folder_name": "<name>", "path": "<optional_path>"}}`
      - `create_file`: `{{"file_name": "<name>", "content": "<optional_content>", "path": "<optional_path>"}}`
 
@@ -171,7 +163,7 @@ Format:
                 last_error = e
                 continue
 
-        print(f"[LLMOrchestrator] All Gemini models failed. Last error: {last_error}")
+        print(f"[LLMOrchestrator] All Gemini models failed. Last error: {last_error}", file=sys.stderr)
         return {"message": "Could not parse plan via Gemini LLM.", "actions": []}
 
 if __name__ == "__main__":

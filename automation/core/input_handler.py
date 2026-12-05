@@ -11,6 +11,7 @@ KEY RULES:
 """
 
 from __future__ import annotations
+import sys
 import time
 
 
@@ -20,17 +21,17 @@ def set_focus(element) -> bool:
     """
     try:
         from automation.core import window_manager
-        if window_manager.focus_window(element):
-            return True
+        focused_win = window_manager.focus_window(element)
 
         try:
             if hasattr(element, 'set_focus'):
                 element.set_focus()
+                return True
         except Exception:
             pass
-        return True
+        return bool(focused_win) or True
     except Exception as e:
-        print(f"[InputHandler] set_focus notice: {e}")
+        print(f"[InputHandler] set_focus notice: {e}", file=sys.stderr)
         return False
 
 
@@ -68,7 +69,7 @@ def type_text(element=None, text: str = "", method: str = "clipboard", **kwargs)
         else:
             return _type_via_clipboard(text)
     except Exception as e:
-        print(f"[InputHandler] pyautogui fallback failed: {e}")
+        print(f"[InputHandler] pyautogui fallback failed: {e}", file=sys.stderr)
 
     # Strategy 3: pywinauto type_keys with safe pause
     try:
@@ -77,7 +78,7 @@ def type_text(element=None, text: str = "", method: str = "clipboard", **kwargs)
             element.type_keys(escaped, with_spaces=True, set_foreground=True, pause=0.05)
             return True
     except Exception as e:
-        print(f"[InputHandler] type_keys fallback failed: {e}")
+        print(f"[InputHandler] type_keys fallback failed: {e}", file=sys.stderr)
 
     return False
 
@@ -100,7 +101,7 @@ def send_keys(keys: str) -> bool:
         time.sleep(0.2)
         return True
     except Exception as e:
-        print(f"[InputHandler] send_keys failed for {keys!r}: {e}")
+        print(f"[InputHandler] send_keys failed for {keys!r}: {e}", file=sys.stderr)
         return False
 
 
@@ -138,8 +139,9 @@ def send_key_sequence(element, keys: str) -> bool:
             pyautogui.hotkey(*mods, clean_key)
             time.sleep(0.15)
             return True
-        elif clean_key and len(clean_key) <= 5:
-            pyautogui.press(clean_key)
+        named_key = clean_key.strip("{}") if clean_key.startswith("{") and clean_key.endswith("}") else clean_key
+        if named_key and (len(named_key) <= 5 or named_key in ("backspace", "enter", "return", "escape", "delete", "space")):
+            pyautogui.press(named_key)
             time.sleep(0.15)
             return True
 
@@ -152,7 +154,7 @@ def send_key_sequence(element, keys: str) -> bool:
                 pass
         return False
     except Exception as e:
-        print(f"[InputHandler] send_key_sequence failed: {e}")
+        print(f"[InputHandler] send_key_sequence failed: {e}", file=sys.stderr)
         return False
 
 
@@ -227,5 +229,5 @@ def _type_via_clipboard(text: str) -> bool:
                 pass
         return True
     except Exception as e:
-        print(f"[InputHandler] clipboard paste failed: {e}")
+        print(f"[InputHandler] clipboard paste failed: {e}", file=sys.stderr)
         return False

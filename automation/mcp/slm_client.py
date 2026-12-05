@@ -20,6 +20,7 @@ import functools
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
@@ -193,7 +194,68 @@ def reply_prompt(request, call, details):
             "no field names. Keep every number exactly as given and add nothing that is not in the result.")
 
 
-async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=None):
+_LOCAL_MEDIA_RE = re.compile(
+    r"\b(?:movie|film|video|clip|photo|pic|picture|image|screenshot|song|resume|cv|pdf|document|doc|file|files|folder|directory|downloads|documents|pictures|videos|desktop|music)\b",
+    re.I,
+)
+_WEB_HINT_RE = re.compile(r"\b(?:google|web|online|internet|website|youtube|github|amazon|bing)\b", re.I)
+_IN_FOLDER_RE = re.compile(r"(?:open|find|search(?:\s+for)?|look\s+for)\s+(?:the\s+|my\s+|a\s+)?(?P<item>.+?)\s+(?:in|inside|from|under)\s+(?:the\s+|my\s+)?(?P<folder>.+?)(?:\s+folder|\s+directory)?$", re.I)
+
+
+_EXISTING_NOTEPAD_RE = re.compile(
+    r"\b(?:already\s+open(?:ed)?|opened\s+(?:notepad|one|tab|window)|"
+    r"(?:in|on|to)\s+(?:the\s+)?open\s+(?:notepad|one|tab|window)|"
+    r"(?:existing|current|same|this)\s+(?:notepad|tab|window|one))\b",
+    re.I,
+)
+_NEW_NOTEPAD_RE = re.compile(r"\b(?:new\s+(?:tab|file|notepad|window)|fresh\s+(?:tab|notepad))\b", re.I)
+
+
+def _refine_step(task, wanted, key, params, catalog, done=()):
+    """Refine small-model step choices and parameters for explorer and notepad."""
+    if key == "notepad.type":
+        hints = (catalog.get(key) or {}).get("parameters") or {}
+        if "target" in hints and not params.get("target"):
+            if (
+                _EXISTING_NOTEPAD_RE.search(wanted)
+                or _EXISTING_NOTEPAD_RE.search(task)
+                or any(step.get("call", "").startswith("notepad.type ") for step in done)
+            ):
+                params = {**params, "target": "existing"}
+            elif _NEW_NOTEPAD_RE.search(wanted) or _NEW_NOTEPAD_RE.search(task):
+                params = {**params, "target": "new"}
+        return key, params
+
+    return _refine_explorer_step(task, wanted, key, params, catalog)
+
+
+def _refine_explorer_step(task, wanted, key, params, catalog):
+    """Preserve target file/subfolder names when small models drop them or confuse local media searches with web search."""
+    if "explorer.open_item" not in catalog:
+        return key, params
+
+    if key == "explorer.open":
+        match = _IN_FOLDER_RE.search(wanted.strip())
+        if match:
+            item = match.group("item").strip()
+            folder = match.group("folder").strip()
+            if item and folder and item.lower() not in ("file explorer", "explorer"):
+                if re.search(r"\b(?:folder|directory)\b", item, re.I):
+                    clean_sub = re.sub(r"\s+(?:folder|directory)$", "", item, flags=re.I).strip()
+                    return "explorer.open", {"path": f"{clean_sub} in {folder}"}
+                return "explorer.open_item", {"filename": item, "path": folder}
+
+    if key == "browser.search" and not _WEB_HINT_RE.search(task) and _LOCAL_MEDIA_RE.search(task):
+        query = str(params.get("query") or "").strip()
+        if query:
+            if re.search(r"\bopen\b", task, re.I):
+                return "explorer.open_item", {"filename": query}
+            return "explorer.search", {"query": query}
+
+    return key, params
+
+
+async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=None, clarify=None):
     """Runs `task` one action per step; returns [{"call", "status", "details"}].
 
     `call_tool(name, arguments) -> str` is the only link to the MCP server.
@@ -218,6 +280,9 @@ async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=No
             reference = {k: v for k, v in info[agent].items() if k not in ("application", "actions")}
             answer = llm(params_prompt(task, history, wanted, key, spec, reference), param_schema(hints))
             params = {k: v for k, v in answer.items() if k in hints and v not in ("", None)}
+        key, params = _refine_step(task, wanted, key, params, catalog, done)
+        agent, action = key.split(".", 1)
+        spec = catalog[key]
         call = f"{key} {json.dumps(params)}"
         if done and done[-1]["call"] == call:
             continue  # the model repeated the previous step
@@ -235,6 +300,22 @@ async def run(task, call_tool, llm=ask, confirm=input, max_steps=8, reply_llm=No
             context = (data.get("data") or {}).get("answer_context")
             if status == "success" and context:
                 details = reply_llm(answer_prompt(task, context), ANSWER_SCHEMA)["answer"]
+            elif status == "needs_clarification" and clarify is not None:
+                from automation.agents.explorer_search import resolve_choice
+                options = (data.get("data") or {}).get("options") or []
+                answer = clarify(details, options)
+                picked = resolve_choice(answer, options)
+                if not picked:
+                    done.append({"call": call, "status": "skipped", "details": "skipped: user cancelled"})
+                    break
+                follow_action = picked.get("action") or "open_item"
+                follow_params = picked.get("params") if isinstance(picked.get("params"), dict) else {"filename": picked["path"]}
+                call = f"{agent}.{follow_action} {json.dumps(follow_params)}"
+                result = await call_tool("aura_execute_action", {"agent_name": agent, "action_name": follow_action,
+                                                                 "params_json": json.dumps(follow_params)})
+                follow = json.loads(result)
+                status = follow.get("status", "success")
+                details = str(follow.get("details") or "")
         except (ValueError, AttributeError):  # the server's plain-text errors
             status, details = ("failure" if result.startswith("Error") else "success"), " ".join(result.split())
         done.append({"call": call, "status": status, "details": details})
@@ -267,7 +348,13 @@ async def main():
     args = parser.parse_args()
 
     async with connect() as call_tool:
-        done = await run(args.task, call_tool, functools.partial(ask, model=args.model), max_steps=args.max_steps)
+        done = await run(
+            args.task,
+            call_tool,
+            functools.partial(ask, model=args.model),
+            max_steps=args.max_steps,
+            clarify=lambda question, options: input(f"{question} "),
+        )
     print("\n".join(f"{step['call']} -> {step['status']}: {step['details']}" for step in done) or "No steps taken.")
 
 

@@ -171,6 +171,17 @@ def execute_prompt(prompt: str):
         log.start_step(action, application=agent_name)
         
         result = agent.execute(action, params)
+        if result["status"] == "needs_clarification":
+            print(f"\n[AURA] {result['details']}")
+            choice = input("Your choice (number/name, or Enter to cancel): ").strip()
+            options = (result.get("data") or {}).get("options") or []
+            from automation.agents import explorer_search
+            picked = explorer_search.resolve_choice(choice, options)
+            if not picked:
+                print("  [CANCELLED] No item selected.")
+                log.finish("completed")
+                return log
+            result = agent.execute("open_item", {"filename": picked["path"]})
         if result["status"] == "success":
             log.complete_step(details=result["details"])
             print(f"  [OK] Success: {result['details']}")

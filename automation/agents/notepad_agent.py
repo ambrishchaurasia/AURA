@@ -30,6 +30,7 @@ IMPORTANT TYPING BEHAVIOR:
 
 from __future__ import annotations
 import os
+import sys
 import time
 from typing import Optional
 
@@ -46,6 +47,7 @@ class NotepadAgent(BaseAgent):
         self._app = None
         self._window = None
         self._current_file_path = ""
+        self._skip_next_type_prompt_hwnd: Optional[int] = None
         from automation.core.app_map import load_app_map
         from automation.core.resolver import TieredResolver
         self.app_map = load_app_map("notepad")
@@ -60,7 +62,7 @@ Agent `notepad` supports:
 - `open`: Opens Notepad (No params).
 - `new_file`: Opens a new tab/file in Notepad (No params).
 - `clear_text`: Deletes all text currently in the file (No params).
-- `type`: Types text. Params: `{"text": "<string>"}`.
+- `type`: Types text. Params: `{"text": "<string>", "target": "<optional 'existing' or 'new'>"}`. Use `"target": "existing"` only when the user explicitly asks to write in the already opened/current Notepad.
 - `select_all`: Selects all text. Params: none.
 - `copy`: Copies text to clipboard. Params: none.
 - `paste`: Pastes from clipboard. Params: none.
@@ -82,13 +84,23 @@ Agent `notepad` supports:
             "application": "notepad",
             "actions": {
                 "open": {
-                    "description": "Open or find Notepad",
+                    "description": "Open or find Notepad (optionally opening a file)",
+                    "parameters": {"filepath": "string (optional)"},
+                    "safety": "safe",
+                },
+                "new_file": {
+                    "description": "Open a new tab/file in Notepad",
                     "parameters": {},
                     "safety": "safe",
                 },
+                "clear_text": {
+                    "description": "Delete all text currently in the active Notepad editor",
+                    "parameters": {},
+                    "safety": "needs_confirmation",
+                },
                 "type": {
-                    "description": "Type text at the current caret position",
-                    "parameters": {"text": "string"},
+                    "description": "Type text at the current caret position (set target='existing' when the user specifies writing in the already opened/current Notepad, or 'new' for a new tab)",
+                    "parameters": {"text": "string", "target": "string (optional)"},
                     "safety": "safe",
                 },
                 "select_all": {
@@ -113,7 +125,7 @@ Agent `notepad` supports:
                 },
                 "save_as": {
                     "description": "Save As with a specific filename",
-                    "parameters": {"filename": "string"},
+                    "parameters": {"filename": "string", "path": "string (optional)"},
                     "safety": "needs_confirmation",
                 },
                 "close": {
@@ -126,16 +138,68 @@ Agent `notepad` supports:
 
     # ── Window management ──
 
+    @staticmethod
+    def _window_hwnd(window) -> int:
+        if window is None:
+            return 0
+        try:
+            return int(window.element_info.handle)
+        except Exception:
+            try:
+                h = window.handle
+                return int(h() if callable(h) else h)
+            except Exception:
+                return 0
+
+    @staticmethod
+    def _is_notepad_hwnd(hwnd: int) -> bool:
+        try:
+            import win32gui
+            if not hwnd or not win32gui.IsWindowVisible(hwnd):
+                return False
+            cls = (win32gui.GetClassName(hwnd) or "").strip().lower()
+            wt = (win32gui.GetWindowText(hwnd) or "").strip().lower()
+            if cls == "notepad":
+                return True
+            return (
+                wt == "notepad"
+                or wt.endswith("- notepad")
+                or wt.endswith("– notepad")
+                or wt.endswith("— notepad")
+            )
+        except Exception:
+            return False
+
     def get_window(self):
-        """Get or refresh the Notepad window handle."""
-        # Check if cached window is still valid
+        """Get or refresh the active Notepad window handle."""
+        # Prefer the foreground window if it is a real Notepad window
+        try:
+            import win32gui
+            fg_hwnd = win32gui.GetForegroundWindow()
+            if fg_hwnd and self._is_notepad_hwnd(fg_hwnd):
+                cached_hwnd = None
+                if self._window is not None:
+                    try:
+                        cached_hwnd = self._window.element_info.handle
+                    except Exception:
+                        cached_hwnd = None
+                if cached_hwnd != fg_hwnd:
+                    from pywinauto import Desktop
+                    self._window = Desktop(backend="uia").window(handle=fg_hwnd)
+                return self._window
+        except Exception:
+            pass
+
+        # Check if cached window is still valid and visible
         if self._window is not None:
             try:
                 self._window.window_text()
-                return self._window
+                if not hasattr(self._window, "is_visible") or self._window.is_visible():
+                    return self._window
             except Exception:
-                self._window = None
-                self._app = None
+                pass
+            self._window = None
+            self._app = None
 
         self._window = window_manager.find_window(title_contains="Notepad", class_name="Notepad")
         if self._window is None:
@@ -159,7 +223,7 @@ Agent `notepad` supports:
         """
         element, tier = self.resolver.resolve(window, logical_name, fallback_heuristics)
         if element is None:
-            print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' not found in UI tree")
+            print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' not found in UI tree", file=sys.stderr)
             return False
 
         try:
@@ -169,17 +233,17 @@ Agent `notepad` supports:
             else:
                 element.click_input()
             time.sleep(0.3)
-            print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' invoked (Tier {tier})")
+            print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' invoked (Tier {tier})", file=sys.stderr)
             return True
         except Exception:
             # Fallback to click_input if invoke fails
             try:
                 element.click_input()
                 time.sleep(0.3)
-                print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' click_input fallback (Tier {tier})")
+                print(f"[NotepadAgent] _crawl_and_click: '{logical_name}' click_input fallback (Tier {tier})", file=sys.stderr)
                 return True
             except Exception as e2:
-                print(f"[NotepadAgent] _crawl_and_click: all click methods failed for '{logical_name}': {e2}")
+                print(f"[NotepadAgent] _crawl_and_click: all click methods failed for '{logical_name}': {e2}", file=sys.stderr)
                 return False
 
     def _crawl_and_type(self, window, logical_name: str, text: str, fallback_heuristics: dict = None) -> bool:
@@ -198,33 +262,77 @@ Agent `notepad` supports:
         """
         element, tier = self.resolver.resolve(window, logical_name, fallback_heuristics)
         if element is None:
-            print(f"[NotepadAgent] _crawl_and_type: '{logical_name}' not found in UI tree")
+            print(f"[NotepadAgent] _crawl_and_type: '{logical_name}' not found in UI tree", file=sys.stderr)
             return False
 
         try:
             success = input_handler.type_text(element, text)
             if success:
-                print(f"[NotepadAgent] _crawl_and_type: typed into '{logical_name}' (Tier {tier})")
+                print(f"[NotepadAgent] _crawl_and_type: typed into '{logical_name}' (Tier {tier})", file=sys.stderr)
             return success
         except Exception as e:
-            print(f"[NotepadAgent] _crawl_and_type: type failed for '{logical_name}': {e}")
+            print(f"[NotepadAgent] _crawl_and_type: type failed for '{logical_name}': {e}", file=sys.stderr)
             return False
 
     def _find_editor(self, window) -> tuple[Optional[object], int]:
-        """Find the text editing area in Notepad via resolver crawling."""
+        """Find the active/visible text editing area in Notepad (handles Win11 multi-tab Notepad)."""
+        try:
+            matches = element_finder.find_all_elements(
+                window,
+                name="Text editor",
+                control_type="Document",
+                class_name="RichEditD2DPT",
+                min_score=0.6,
+            )
+            if matches:
+                for el, _ in matches:
+                    try:
+                        if hasattr(el, "is_visible") and not el.is_visible():
+                            continue
+                        rect = getattr(getattr(el, "element_info", None), "rectangle", None)
+                        if rect is not None and (rect.right - rect.left) <= 0 or (rect is not None and (rect.bottom - rect.top) <= 0):
+                            continue
+                        return el, 1
+                    except Exception:
+                        continue
+                return matches[0][0], 1
+        except Exception:
+            pass
+
         return self.resolver.resolve(
             window,
             "text_editor",
             fallback_heuristics={"control_type": "Document"}
         )
 
-    def _find_save_dialog(self) -> Optional[object]:
-        """Find an open Save As or Confirm dialog on the desktop via ultra-fast Win32 EnumWindows (0ms)."""
+    def _find_save_dialog(self, notepad_window=None) -> Optional[object]:
+        """Find an open Save As or Confirm dialog belonging to Notepad on the desktop."""
         import win32gui
-        found_hwnd = None
+        import win32con
+        import win32process
+
+        notepad_hwnd = 0
+        notepad_pid = 0
+        if notepad_window is not None:
+            try:
+                notepad_hwnd = int(notepad_window.element_info.handle)
+            except Exception:
+                try:
+                    h = notepad_window.handle
+                    notepad_hwnd = int(h() if callable(h) else h)
+                except Exception:
+                    notepad_hwnd = 0
+        if notepad_hwnd:
+            try:
+                _, notepad_pid = win32process.GetWindowThreadProcessId(notepad_hwnd)
+            except Exception:
+                notepad_pid = 0
+
+        owned_hwnd = None
+        fallback_hwnd = None
 
         def enum_cb(hwnd, extra):
-            nonlocal found_hwnd
+            nonlocal owned_hwnd, fallback_hwnd
             if win32gui.IsWindowVisible(hwnd):
                 cls = win32gui.GetClassName(hwnd) or ""
                 wt = (win32gui.GetWindowText(hwnd) or "").strip()
@@ -236,9 +344,29 @@ Agent `notepad` supports:
                 if "vs code" in wt_lower or "visual studio" in wt_lower:
                     return True
 
-                if cls == "#32770" or wt_lower in ("save as", "save", "save a copy") or wt_lower.startswith("save as") or wt_lower.startswith("save") or "confirm" in wt_lower or "replace" in wt_lower:
-                    found_hwnd = hwnd
-                    return False
+                is_save_like = (
+                    cls == "#32770"
+                    or wt_lower in ("save as", "save", "save a copy")
+                    or wt_lower.startswith("save as")
+                    or wt_lower.startswith("save")
+                    or "confirm" in wt_lower
+                    or "replace" in wt_lower
+                )
+                if not is_save_like:
+                    return True
+
+                if notepad_hwnd or notepad_pid:
+                    try:
+                        owner = win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+                        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                        if (notepad_hwnd and owner == notepad_hwnd) or (notepad_pid and pid == notepad_pid):
+                            owned_hwnd = hwnd
+                            return False
+                    except Exception:
+                        pass
+
+                if fallback_hwnd is None:
+                    fallback_hwnd = hwnd
             return True
 
         try:
@@ -246,10 +374,7 @@ Agent `notepad` supports:
         except Exception:
             pass
 
-        if found_hwnd:
-            return found_hwnd
-
-        return None
+        return owned_hwnd or fallback_hwnd
 
     def _wait_for_save_dialog(self, timeout: float = 2.0) -> Optional[object]:
         """Wait for a Save As dialog window to appear on the desktop."""
@@ -327,13 +452,13 @@ Agent `notepad` supports:
                 el = dialog.child_window(**cw_kwargs)
                 if el.exists(timeout=2):
                     wrapper = el.wrapper_object()
-                    print(f"[NotepadAgent] _dialog_find_element: '{logical_name}' found via {cw_kwargs}")
+                    print(f"[NotepadAgent] _dialog_find_element: '{logical_name}' found via {cw_kwargs}", file=sys.stderr)
                     return wrapper
             except Exception as e:
-                print(f"[NotepadAgent] _dialog_find_element: tried {cw_kwargs}, got: {e}")
+                print(f"[NotepadAgent] _dialog_find_element: tried {cw_kwargs}, got: {e}", file=sys.stderr)
                 continue
         
-        print(f"[NotepadAgent] _dialog_find_element: '{logical_name}' not found in dialog")
+        print(f"[NotepadAgent] _dialog_find_element: '{logical_name}' not found in dialog", file=sys.stderr)
         return None
 
     # ── Resolve and Execute ──
@@ -380,19 +505,25 @@ Agent `notepad` supports:
             # Auto-open Notepad window safeguard if window is not open
             if action_lower in ("type", "edit", "append", "write", "save_as", "save", "clear_text", "select_all", "copy", "paste", "new_file"):
                 if self.get_window() is None:
-                    print(f"[NotepadAgent] Auto-opening Notepad before executing '{action_lower}'...")
+                    print(f"[NotepadAgent] Auto-opening Notepad before executing '{action_lower}'...", file=sys.stderr)
                     open_res = self._action_open()
                     if open_res.get("status") == "failure":
                         return open_res
 
             if action_lower == "open":
-                filepath = params.get("filepath", params.get("path", params.get("filename", "")))
-                result = self._action_open(filepath=filepath)
+                filepath = params.get("filepath", params.get("filename", ""))
+                path = params.get("path", "")
+                result = self._action_open(filepath=filepath, path=path)
             elif action_lower in ("type", "edit", "append", "write"):
                 text = params.get("text", "")
                 if not text:
                     text = "\nEdited via AURA automation."
-                result = self._action_type(text)
+                target = str(
+                    params.get("target", params.get("target_window", params.get("mode", ""))) or ""
+                ).strip()
+                if not target and params.get("use_existing"):
+                    target = "existing"
+                result = self._action_type(text, target=target)
             elif action_lower == "new_file":
                 result = self._action_new_file()
             elif action_lower == "clear_text":
@@ -404,7 +535,10 @@ Agent `notepad` supports:
             elif action_lower == "paste":
                 result = self._action_paste()
             elif action_lower == "save":
-                result = self._action_save()
+                result = self._action_save(
+                    filename=params.get("filename", ""),
+                    path=params.get("path", ""),
+                )
             elif action_lower == "save_as":
                 filename = params.get("filename", "hello.txt")
                 path = params.get("path", "")
@@ -485,21 +619,50 @@ Agent `notepad` supports:
         return ""
 
     def _action_open(self, filepath: str = "", path: str = "", filename: str = "") -> dict:
-        """Open or find Notepad, optionally opening a specific file."""
+        """Open or focus Notepad, optionally opening a specific file."""
         import subprocess
         start = time.time()
 
-        target = filepath or path or filename
+        target = str(filepath or filename or path or "").strip()
+        folder_hint = str(path or "").strip() if (filepath or filename) and path else ""
         if target:
             from automation.agents.explorer_agent import ExplorerAgent
-            norm_path = ExplorerAgent._normalize_path(target)
-            if os.path.exists(norm_path):
+            from automation.agents import explorer_search
+
+            resolved_file = ""
+            if folder_hint:
+                base_dir = ExplorerAgent._normalize_path(folder_hint)
+                cand = os.path.join(base_dir, target)
+                if os.path.isfile(cand):
+                    resolved_file = cand
+                else:
+                    resolved_file = ExplorerAgent._find_matching_file(base_dir, target) or ""
+            else:
+                expanded = os.path.expandvars(os.path.expanduser(target.strip("'\"")))
+                if os.path.isfile(expanded):
+                    resolved_file = os.path.abspath(expanded)
+                else:
+                    norm_path = ExplorerAgent._normalize_path(target)
+                    if os.path.isfile(norm_path):
+                        resolved_file = norm_path
+                    else:
+                        ranked = explorer_search.search_and_rank(target, prefer_files=True, limit=3)
+                        for c in ranked:
+                            if not c.is_dir and os.path.isfile(c.path):
+                                resolved_file = c.path
+                                break
+
+            if resolved_file and os.path.isfile(resolved_file):
                 try:
-                    subprocess.Popen(['notepad.exe', norm_path])
-                    time.sleep(1.2)
-                    self._current_file_path = norm_path
+                    subprocess.Popen(['notepad.exe', resolved_file])
+                    time.sleep(1.0)
+                    self._current_file_path = resolved_file
+                    self._window = None
                     self._window = self.get_window()
-                    return self._result("success", "open", f"Opened file '{norm_path}' in Notepad", start)
+                    if self._window is not None:
+                        window_manager.focus_window(self._window)
+                        self._skip_next_type_prompt_hwnd = self._window_hwnd(self._window) or -1
+                    return self._result("success", "open", f"Opened file '{resolved_file}' in Notepad", start)
                 except Exception as e:
                     return self._result("failure", "open", f"Failed to open file: {e}", start)
 
@@ -507,6 +670,7 @@ Agent `notepad` supports:
         window = self.get_window()
         if window is not None:
             window_manager.focus_window(window)
+            self._skip_next_type_prompt_hwnd = self._window_hwnd(window) or -1
             return self._result("success", "open", "Notepad already running, focused", start)
 
         # Launch Notepad via subprocess (Application.start hangs on Win11 UWP Notepad)
@@ -522,12 +686,13 @@ Agent `notepad` supports:
             self._window = self.get_window()
             if self._window is not None:
                 time.sleep(1.0)  # Let it fully initialize
+                self._skip_next_type_prompt_hwnd = self._window_hwnd(self._window) or -1
                 return self._result("success", "open", "Notepad launched successfully", start)
 
         return self._result("failure", "open", "Failed to find Notepad window after launch", start)
 
     def _action_new_file(self) -> dict:
-        """Create a new file/tab in Notepad using dynamic UI crawling."""
+        """Create a new file/tab in Notepad."""
         start = time.time()
         window = self.get_window()
         if window is None:
@@ -536,16 +701,20 @@ Agent `notepad` supports:
         window_manager.focus_window(window)
         time.sleep(0.2)
 
-        # Try 1: Crawl for the "Add new tab" / "New tab" button in the UI tree
-        if self._crawl_and_click(window, "new_tab_button"):
-            return self._result("success", "new_file", "Opened new tab via crawled button", start)
-
-        # Fallback: Use Ctrl+N accelerator (standard OS shortcut, not hardcoded UI)
         editor, _ = self._find_editor(window)
         target = editor if editor else window
-        input_handler.send_key_sequence(target, "^n")
-        time.sleep(0.5)
-        return self._result("success", "new_file", "Opened new file via Ctrl+N on editor element", start)
+        if input_handler.send_key_sequence(target, "^n"):
+            self._current_file_path = ""
+            self._skip_next_type_prompt_hwnd = self._window_hwnd(window) or -1
+            time.sleep(0.4)
+            return self._result("success", "new_file", "Opened new tab/file in Notepad", start)
+
+        if self._crawl_and_click(window, "new_tab_button"):
+            self._current_file_path = ""
+            self._skip_next_type_prompt_hwnd = self._window_hwnd(window) or -1
+            return self._result("success", "new_file", "Opened new tab via UI button", start)
+
+        return self._result("failure", "new_file", "Failed to open new file in Notepad", start)
 
     def _action_clear_text(self) -> dict:
         """Clear all text in the current Notepad file via resolved editor element."""
@@ -566,13 +735,65 @@ Agent `notepad` supports:
         time.sleep(0.1)
         return self._result("success", "clear_text", f"Cleared all text (editor found via Tier {tier})", start)
 
-    def _action_type(self, text: str) -> dict:
+    def _action_type(self, text: str, target: str = "") -> dict:
         """Type text at the current caret position via resolved editor element."""
         start = time.time()
 
         window = self.get_window()
         if window is None:
             return self._result("failure", "type", "Notepad is not running", start)
+
+        target_low = (target or "").strip().lower()
+        wants_existing = target_low in ("existing", "opened", "open", "current", "same", "yes", "true", "already_open", "already_opened")
+        wants_new = target_low in ("new", "new_tab", "new_file", "tab", "fresh")
+
+        hwnd = self._window_hwnd(window) or -1
+        skip_prompt = self._skip_next_type_prompt_hwnd == hwnd
+        self._skip_next_type_prompt_hwnd = None
+
+        if wants_new:
+            new_res = self._action_new_file()
+            if new_res.get("status") == "failure":
+                return new_res
+            self._skip_next_type_prompt_hwnd = None
+            window = self.get_window() or window
+        elif not wants_existing and not skip_prompt:
+            win_title = ""
+            try:
+                win_title = (window.window_text() or "").strip()
+            except Exception:
+                pass
+            label = f" ({win_title})" if win_title else ""
+            question = (
+                f"Notepad is already open{label}. "
+                "Do you want to write in the already opened Notepad, or open a new tab?"
+            )
+            return {
+                "status": "needs_clarification",
+                "action": "type",
+                "details": question,
+                "data": {
+                    "needs_clarification": True,
+                    "window_title": win_title,
+                    "options": [
+                        {
+                            "index": 1,
+                            "name": "Yes, write in the already opened Notepad",
+                            "folder": "yes yeah yep sure ok okay existing opened open current same this",
+                            "action": "type",
+                            "params": {"text": text, "target": "existing"},
+                        },
+                        {
+                            "index": 2,
+                            "name": "Open a new tab and write there",
+                            "folder": "new tab file fresh another",
+                            "action": "type",
+                            "params": {"text": text, "target": "new"},
+                        },
+                    ],
+                },
+                "duration_ms": round((time.time() - start) * 1000),
+            }
 
         # Focus the window and ensure it is in the foreground
         import win32gui
@@ -650,8 +871,8 @@ Agent `notepad` supports:
         status = "success" if success else "failure"
         return self._result(status, "paste", "Paste executed via resolved editor", start)
 
-    def _action_save(self) -> dict:
-        """Save current file via Ctrl+S sent to the resolved editor element."""
+    def _action_save(self, filename: str = "", path: str = "") -> dict:
+        """Save current file via Ctrl+S, handling unsaved Untitled tabs cleanly."""
         start = time.time()
 
         window = self.get_window()
@@ -664,52 +885,72 @@ Agent `notepad` supports:
 
         # If file is already saved on disk, Ctrl+S saves directly without Save As dialog
         success = input_handler.send_key_sequence(target, "^s")
-        time.sleep(0.5)
+        time.sleep(0.45)
+
+        # Check if Ctrl+S opened a Save As dialog because the open tab was Untitled
+        dlg = self._find_save_dialog(window)
+        if dlg is not None:
+            if filename:
+                return self._action_save_as(filename, path=path)
+            return self._result(
+                "failure",
+                "save",
+                "Save As dialog opened because the current Notepad tab has not been saved yet; use save_as with a filename",
+                start,
+            )
 
         details = f"Saved changes to '{self._current_file_path}'" if self._current_file_path else "Save executed via Ctrl+S"
         return self._result("success" if success else "failure", "save", details, start)
 
     def _open_save_as_dialog(self, window) -> object:
         """
-        Open the Save As dialog deterministically without spawning duplicate windows.
+        Open the Save As dialog deterministically for both Untitled and already-saved Notepad tabs.
         """
         # 0. Check if a Save As dialog is ALREADY open
-        existing = self._find_save_dialog()
+        existing = self._find_save_dialog(window)
         if existing:
-            print("[NotepadAgent] Save As dialog is already open")
+            print("[NotepadAgent] Save As dialog is already open", file=sys.stderr)
             return existing
 
-        # Strategy 1: Invoke File -> Save as menu item via UIA wrapper_object (Instant & 100% deterministic)
+        # Strategy 1: Focus window & send Ctrl+Shift+S (works on BOTH Untitled and already-saved files)
+        window_manager.focus_window(window)
+        editor, _ = self._find_editor(window)
+        if editor is not None:
+            input_handler.set_focus(editor)
+        time.sleep(0.1)
+        input_handler.send_hotkey("ctrl", "shift", "s")
+        dialog = self._wait_for_save_dialog(timeout=1.0)
+        if dialog:
+            return dialog
+
+        # Strategy 2: Invoke File -> Save as menu item via UIA
         try:
             file_menu = window.child_window(title="File", control_type="MenuItem")
             if file_menu.exists(timeout=0.5):
                 file_menu.wrapper_object().invoke()
-                time.sleep(0.2)
-                save_as_item = window.child_window(title="Save as", control_type="MenuItem")
+                time.sleep(0.25)
+                save_as_item = window.child_window(title_re="Save [Aa]s.*", control_type="MenuItem")
                 if save_as_item.exists(timeout=0.5):
                     save_as_item.wrapper_object().invoke()
-                    print("[NotepadAgent] Save As dialog opened via File -> Save as invoke")
+                    print("[NotepadAgent] Save As dialog opened via File -> Save as invoke", file=sys.stderr)
                     dialog = self._wait_for_save_dialog(timeout=1.5)
                     if dialog:
                         return dialog
+                else:
+                    # Dismiss the File menu so subsequent shortcuts aren't swallowed
+                    input_handler.send_key("escape")
+                    time.sleep(0.1)
         except Exception as e:
-            print(f"[NotepadAgent] File -> Save as menu invoke notice: {e}")
+            print(f"[NotepadAgent] File -> Save as menu invoke notice: {e}", file=sys.stderr)
 
-        existing = self._find_save_dialog()
+        existing = self._find_save_dialog(window)
         if existing:
             return existing
 
-        # Strategy 2: Focus window & send Ctrl+S
-        window_manager.focus_window(window)
-        time.sleep(0.1)
-        input_handler.send_key_sequence(window, "^s")
-        dialog = self._wait_for_save_dialog(timeout=0.6)
-        if dialog:
-            return dialog
-
         # Strategy 3: Menu shortcut fallback (Alt+F, then A)
+        window_manager.focus_window(window)
         input_handler.send_key_sequence(window, "%f")
-        time.sleep(0.1)
+        time.sleep(0.15)
         input_handler.send_key_sequence(window, "a")
         dialog = self._wait_for_save_dialog(timeout=0.8)
         if dialog:
@@ -760,15 +1001,7 @@ Agent `notepad` supports:
         # Step 1: Open Save As dialog
         save_dialog = self._open_save_as_dialog(window)
         if save_dialog is None:
-            # Fallback safeguard: Save file directly to disk if UI dialog is blocked
-            try:
-                with open(full_save_path, "w", encoding="utf-8") as f:
-                    f.write("Hello from AURA automation.\n")
-                self._current_file_path = full_save_path
-                print(f"[NotepadAgent] Save As fallback: file saved directly to '{full_save_path}'")
-                return self._result("success", "save_as", f"Saved as: {full_save_path}", start)
-            except Exception as e:
-                return self._result("failure", "save_as", f"Save As failed: {e}", start)
+            return self._result("failure", "save_as", "Could not open Save As dialog in Notepad", start)
 
         window_manager.focus_window(save_dialog)
         time.sleep(0.3)
@@ -824,30 +1057,42 @@ Agent `notepad` supports:
                             pass
                         time.sleep(0.15)
 
-                    # Commit save via Return key & BM_CLICK on save button
-                    win32gui.PostMessage(edit_hwnd, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
-                    win32gui.PostMessage(edit_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
-
+                    # Commit save via BM_CLICK on Save button, or Return if button wasn't found
                     if save_btn_hwnd:
                         win32gui.PostMessage(save_btn_hwnd, win32con.BM_CLICK, 0, 0)
+                    else:
+                        win32gui.PostMessage(edit_hwnd, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+                        win32gui.PostMessage(edit_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
 
                     saved_successfully = True
-                    print(f"[NotepadAgent] Saved as '{full_save_path}' via Win32 direct execution")
+                    print(f"[NotepadAgent] Saved as '{full_save_path}' via Win32 direct execution", file=sys.stderr)
             except Exception as e:
-                print(f"[NotepadAgent] Win32 save attempt exception: {e}")
+                print(f"[NotepadAgent] Win32 save attempt exception: {e}", file=sys.stderr)
 
         # Fallback if Win32 direct save did not execute
         if not saved_successfully:
-            filename_input = element_finder.find_element(save_dialog, name="File name:", control_type="ComboBox")
-            if not filename_input:
-                filename_input = element_finder.find_element(save_dialog, control_type="Edit")
-            if filename_input:
-                input_handler.set_focus(filename_input)
-                input_handler.send_key_sequence(filename_input, "^a")
-                time.sleep(0.1)
-                input_handler.type_text(filename_input, full_save_path)
-                time.sleep(0.2)
-                input_handler.send_key("enter")
+            uia_dialog = save_dialog
+            if isinstance(save_dialog, int):
+                try:
+                    from pywinauto import Desktop
+                    uia_dialog = Desktop(backend="uia").window(handle=save_dialog)
+                except Exception:
+                    uia_dialog = None
+            if uia_dialog is not None:
+                filename_input = element_finder.find_element(uia_dialog, name="File name:", control_type="ComboBox")
+                if not filename_input:
+                    filename_input = element_finder.find_element(uia_dialog, control_type="Edit")
+                if filename_input:
+                    input_handler.set_focus(filename_input)
+                    input_handler.send_key_sequence(filename_input, "^a")
+                    time.sleep(0.1)
+                    input_handler.type_text(filename_input, full_save_path)
+                    time.sleep(0.2)
+                    input_handler.send_key("enter")
+                    saved_successfully = True
+
+        if not saved_successfully:
+            return self._result("failure", "save_as", "Could not locate filename field in Save As dialog", start)
 
         self._current_file_path = full_save_path
         time.sleep(0.3)
@@ -872,7 +1117,7 @@ Agent `notepad` supports:
                                 pass
                         if yes_btn_hwnd:
                             win32gui.PostMessage(yes_btn_hwnd, win32con.BM_CLICK, 0, 0)
-                            print("[NotepadAgent] Clicked Yes on overwrite confirmation via Win32 PostMessage")
+                            print("[NotepadAgent] Clicked Yes on overwrite confirmation via Win32 PostMessage", file=sys.stderr)
                 return True
             win32gui.EnumWindows(enum_confirm, None)
         except Exception:
@@ -899,7 +1144,7 @@ Agent `notepad` supports:
             if save_prompt is not None:
                 # Use resolver to dynamically find the Don't Save button
                 dont_save, tier = self.resolver.resolve(
-                    save_prompt, "close_dont_save_button",
+                    save_prompt, "dont_save_button",
                     fallback_heuristics={"name": "Don't Save", "control_type": "Button"}
                 )
                 if dont_save:
@@ -908,7 +1153,7 @@ Agent `notepad` supports:
                             dont_save.invoke()
                         else:
                             dont_save.click_input()
-                        print(f"[NotepadAgent] Invoked 'Don't Save' via Tier {tier}")
+                        print(f"[NotepadAgent] Invoked 'Don't Save' via Tier {tier}", file=sys.stderr)
                     except Exception:
                         pass
                 else:
@@ -927,6 +1172,7 @@ Agent `notepad` supports:
 
         self._window = None
         self._app = None
+        self._skip_next_type_prompt_hwnd = None
         status = "success" if success else "failure"
         return self._result(status, "close", "Notepad closed", start)
 
