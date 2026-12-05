@@ -1,4 +1,4 @@
-# ⚡ AURA — Your Autonomous Windows Copilot
+# AURA 
 
 **Stop context-switching. Just ask.**
 
