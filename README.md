@@ -12,10 +12,10 @@ Most AI assistants are trapped inside a chat box. Pure vision-based "computer us
 
 AURA bridges **LLM intelligence** with **native Windows UI Automation (`pywinauto` / Win32)** and **authenticated browser control (Playwright CDP)**—giving you:
 
-- ⚡ **Sub-second execution** — Direct OS accessibility & Win32 APIs instead of slow screenshot guessing.
-- 🎙️ **Always-ready Voice (`"Hey Aura"`)** — Local Whisper speech-to-text, Kokoro neural voice replies, and a screen-edge glow overlay.
-- 🔒 **Runs Locally or in the Cloud** — Use bundled `llama.cpp` (`aura-qwen-0.5b`), Ollama, Gemini, or Claude Desktop via MCP.
-- 🖥️ **Native Desktop App & Live Visualizer** — Clean glassmorphic desktop window with a real-time multi-agent pitch (`Chhetri`, `Bhutia`, `Chhangte`, `Jhingan`) and a distraction-free **Chat / Responses** view.
+-  **Sub-second execution** — Direct OS accessibility & Win32 APIs instead of slow screenshot guessing.
+-  **Always-ready Voice (`"Hey Aura"`)** — Local Whisper speech-to-text, Kokoro neural voice replies, and a screen-edge glow overlay.
+-  **Runs Locally or in the Cloud** — Use bundled `llama.cpp` (`aura-qwen-0.5b`), Ollama, Gemini, or Claude Desktop via MCP.
+-  **Native Desktop App & Live Visualizer** — Clean glassmorphic desktop window with a real-time multi-agent pitch (`Chhetri`, `Bhutia`, `Chhangte`, `Jhingan`) and a distraction-free **Chat / Responses** view.
 
 ---
 
@@ -48,7 +48,7 @@ AURA bridges **LLM intelligence** with **native Windows UI Automation (`pywinaut
          │                       │                         │
          └───────────────┬───────┴─────────────────────────┘
                          ▼
-         [ Orchestrator: Gemini / Local llama.cpp / MCP ]
+         [ Orchestrator:  Local llama.cpp / MCP ]
                          │
                          ▼
          [ Agent Registry: Browser · Notepad · Explorer · Settings ]
