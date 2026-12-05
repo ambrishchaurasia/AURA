@@ -9,11 +9,28 @@ import argparse
 import asyncio
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SHORTCUT = pathlib.Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/AURA.lnk"
+_app_proc = None
+
+
+def open_app():
+    global _app_proc
+    if _app_proc is not None and _app_proc.poll() is None:
+        return
+    py = pathlib.Path(sys.executable)
+    pyw = py.with_name("pythonw.exe")
+    exe = str(pyw if pyw.exists() else py)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    _app_proc = subprocess.Popen(
+        [exe, str(ROOT / "desktop_app.py")],
+        cwd=str(ROOT),
+        creationflags=flags,
+    )
 
 
 def set_startup(on):
@@ -31,6 +48,7 @@ def set_startup(on):
 def main():
     parser = argparse.ArgumentParser(description="AURA voice control in the system tray")
     parser.add_argument("--startup", choices=["on", "off"], help="add or remove the start-with-Windows shortcut and exit")
+    parser.add_argument("--app", action="store_true", help="also open the AURA desktop window on start")
     args = parser.parse_args()
     if args.startup:
         set_startup(args.startup == "on")
@@ -49,10 +67,17 @@ def main():
     ImageDraw.Draw(image).ellipse((8, 8, 56, 56), fill="#6c5ce7")
     listening = threading.Event()
     listening.set()
+
+    def quit_all():
+        if _app_proc is not None and _app_proc.poll() is None:
+            _app_proc.terminate()
+        icon.stop()
+
     icon = pystray.Icon("AURA", image, 'AURA: say "hey aura"', pystray.Menu(
+        pystray.MenuItem("Open AURA App", lambda: open_app(), default=True),
         pystray.MenuItem("Listening", lambda: listening.clear() if listening.is_set() else listening.set(),
                          checked=lambda item: listening.is_set()),
-        pystray.MenuItem("Quit", lambda: icon.stop())))
+        pystray.MenuItem("Quit", quit_all)))
 
     def work():
         try:
@@ -62,6 +87,8 @@ def main():
             icon.notify(f"AURA stopped: {error}")
 
     threading.Thread(target=work, daemon=True).start()
+    if args.app:
+        open_app()
     icon.run()
 
 

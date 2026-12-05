@@ -9,9 +9,7 @@ from automation.core.registry import registry
 from mcp.server.mcpserver import MCPServer
 mcp = MCPServer("AURA")
 
-# ---------------------------------------------------------------------------
-# 1. TOOLS
-# ---------------------------------------------------------------------------
+
 
 @mcp.tool()
 def aura_list_agents() -> str:

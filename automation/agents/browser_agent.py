@@ -74,6 +74,7 @@ Agent `browser` supports:
   Params (both optional):
   - `start_date`: "YYYY-MM-DD" — defaults to today
   - `end_date`: "YYYY-MM-DD" — inclusive, defaults to start_date, at most 7 days from start_date
+- `get_attendance_summary`: Read-only. Reads the overall attendance percentage for ALL courses directly from the signed-in MyUPES home dashboard. Use this whenever the user asks for their attendance or attendance summary. Needs an existing sign-in; never signs in. No params.
 - `get_attendance`: Read-only. Reads the signed-in MyUPES attendance for one exact program/term/course and date range (separate overall and datewise percentages, present/condoned/held counts). Needs an existing sign-in; never signs in. Do not guess labels: run `list_attendance_options` first.
   Params (all required):
   - `program`, `term`, `course`: <string> — exact portal labels
@@ -105,6 +106,8 @@ Agent `browser` supports:
                                   "parameters": {"start_date": "string (YYYY-MM-DD, optional)",
                                                  "end_date": "string (YYYY-MM-DD, optional)"},
                                   "safety": "safe"},
+                "get_attendance_summary": {"description": "Reads all-course attendance percentages from the MyUPES home dashboard (read-only, needs an existing sign-in)",
+                                           "parameters": {}, "safety": "safe"},
                 "get_attendance": {"description": "Reads MyUPES attendance for one program/term/course and date range (read-only, needs an existing sign-in)",
                                    "parameters": {"program": "string", "term": "string", "course": "string",
                                                   "start_date": "string (YYYY-MM-DD)", "end_date": "string (YYYY-MM-DD)"},
@@ -131,6 +134,8 @@ Agent `browser` supports:
             return self._action_session(action)
         if action == "get_timetable":
             return self._action_get_timetable(**params)
+        if action == "get_attendance_summary":
+            return self._action_attendance(portal_attendance.read_attendance_summary)
         if action == "get_attendance":
             return self._action_attendance(portal_attendance.read_attendance, **params)
         if action == "list_attendance_options":
@@ -200,6 +205,70 @@ Agent `browser` supports:
         ok = signed_in or action == "session_status"
         return {"status": "success" if ok else "failure", "details": details, "data": data}
 
+    @staticmethod
+    def _format_date_label(iso_date: str) -> str:
+        from datetime import date
+        try:
+            return date.fromisoformat(iso_date).strftime("%a, %d %b %Y")
+        except Exception:
+            return iso_date
+
+    @classmethod
+    def _format_timetable(cls, data: dict) -> str:
+        start = data.get("start_date", "")
+        end = data.get("end_date", start)
+        header_range = cls._format_date_label(start)
+        if end and end != start:
+            header_range = f"{header_range} – {cls._format_date_label(end)}"
+        lines = [f"Timetable ({header_range})"]
+        records = data.get("records") or []
+        if not records:
+            lines.append("No classes scheduled.")
+            return "\n".join(lines)
+
+        multi_day = start != end
+        current_day = None
+        for row in records:
+            if multi_day and row.get("date") != current_day:
+                current_day = row.get("date")
+                lines.append(f"\n{cls._format_date_label(current_day)}")
+            entry = f"• {row.get('start_time', '')}–{row.get('end_time', '')}  {row.get('course', '')}"
+            meta = []
+            if row.get("room"):
+                meta.append(f"Room: {row['room']}")
+            if row.get("instructors"):
+                meta.append(f"Instructor: {', '.join(row['instructors'])}")
+            if meta:
+                entry += "\n  " + " · ".join(meta)
+            if row.get("meeting_link"):
+                entry += f"\n  Link: {row['meeting_link']}"
+            lines.append(entry)
+
+        overlaps = data.get("overlaps") or []
+        if overlaps:
+            lines.append(f"\nNote: {len(overlaps)} overlapping class pair(s) found.")
+        return "\n".join(lines)
+
+    @classmethod
+    def _format_attendance(cls, data: dict) -> str:
+        if data.get("source_kind") == "portal_home_attendance_summary":
+            return data.get("text", "Attendance summary unavailable.")
+        if "overall_course_percentage" in data:
+            lines = [
+                f"{data.get('course', 'Attendance')}",
+                f"Overall: {data['overall_course_percentage']:g}%",
+                f"{cls._format_date_label(data.get('start_date', ''))} – {cls._format_date_label(data.get('end_date', ''))}: "
+                f"{data.get('present', 0)}/{data.get('sessions_held', 0)} present ({data.get('datewise_percentage', 0):g}%)"
+                + (f" · {data['condoned']} condoned" if data.get("condoned") else ""),
+            ]
+            return "\n".join(lines)
+
+        lines = ["Attendance Options"]
+        for key in ("program", "term", "course"):
+            vals = data.get(key) or []
+            lines.append(f"{key.title()}: {', '.join(vals) if vals else '(none)'}")
+        return "\n".join(lines)
+
     def _action_get_timetable(self, start_date=None, end_date=None) -> dict:
         from playwright.sync_api import sync_playwright
         try:
@@ -209,7 +278,7 @@ Agent `browser` supports:
             return {"status": "failure", "details": str(e)}
         except Exception as e:
             return {"status": "failure", "details": f"Error: {e}"}
-        return {"status": "success", "details": data["text"], "data": data}
+        return {"status": "success", "details": self._format_timetable(data), "data": data}
 
     def _action_attendance(self, read, **params) -> dict:
         from playwright.sync_api import sync_playwright
@@ -220,7 +289,7 @@ Agent `browser` supports:
             return {"status": "failure", "details": str(e)}
         except Exception as e:
             return {"status": "failure", "details": f"Error: {e}"}
-        return {"status": "success", "details": data["text"], "data": data}
+        return {"status": "success", "details": self._format_attendance(data), "data": data}
 
     def verify(self, expected_state: dict) -> dict:
         return {"verified": True, "expected": expected_state, "actual": {}, "details": "Verified."}

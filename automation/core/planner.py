@@ -86,7 +86,7 @@ class SimplePlanner:
             # 3. Check actions in chronological order within segment
 
             # Open Notepad
-            if "open notepad" in seg_lower or "launch notepad" in seg_lower:
+            if "open notepad" in seg_lower or "launch notepad" in seg_lower or "in notepad" in seg_lower:
                 actions.append({"agent": "notepad", "action": "open", "params": {}})
 
             # Open or Navigate File Explorer (e.g. "open file explorer", "go to downloads")
@@ -115,6 +115,27 @@ class SimplePlanner:
                 text_to_type = (match.group("quoted") or match.group("unquoted") or "Edited content from AURA.").strip() if match else "Edited content from AURA."
                 if text_to_type.lower() in ("it", "the file", "file", last_filename.lower(), "like that", "it like that", "it and save", "it and save it"):
                     text_to_type = "\nEdited text added by AURA."
+
+                # Handle essay / story generation in rule planner
+                essay_match = re.search(r"(?:an?\s+)?(?:essay|story|article|notes|paragraph)\s+(?:on|about)\s+([a-zA-Z0-9_\s]+)", text_to_type, re.IGNORECASE)
+                if essay_match:
+                    topic = essay_match.group(1).replace("using ai", "").replace("ai", "").replace("with ai", "").strip()
+                    if not topic:
+                        topic = "Nature"
+                    text_to_type = (
+                        f"{topic.title()}: An Overview\n\n"
+                        f"{topic.title()} is a captivating subject with profound significance in our natural and modern world. "
+                        f"From historical roots to present-day discoveries, understanding {topic} reveals intricate patterns, "
+                        f"behaviors, and evolutionary wonders that continue to fascinate researchers and observers alike.\n\n"
+                        f"Key characteristics include remarkable adaptability, diverse behaviors across environments, and "
+                        f"an essential role in their broader ecosystem. Exploring this topic provides invaluable insights into "
+                        f"nature, science, and the interconnectedness of our planet.\n\n"
+                        f"In conclusion, studying and appreciating {topic} helps foster greater curiosity, awareness, and "
+                        f"conservation for the future."
+                    )
+                    if last_filename in ("hello.txt", "notes.txt"):
+                        last_filename = f"{topic.replace(' ', '_').lower()}.txt"
+
                 actions.append({"agent": "notepad", "action": "type", "params": {"text": text_to_type}})
 
             # Save As vs Save
@@ -127,8 +148,18 @@ class SimplePlanner:
 
         # Fallback if no specific clause actions were parsed
         if not actions:
-            has_notepad = "notepad" in prompt_trim.lower() or any(w in prompt_trim.lower() for w in ["type", "write", "save as"])
-            has_explorer = any(w in prompt_trim.lower() for w in ["explorer", "folder", "downloads", "directory"])
+            p_low = prompt_trim.lower()
+            if any(w in p_low for w in ["timetable", "schedule", "classes today", "today's classes"]):
+                actions.append({"agent": "browser", "action": "get_timetable", "params": {}})
+                return actions
+            if "attendance" in p_low:
+                actions.append({"agent": "browser", "action": "get_attendance_summary", "params": {}})
+                return actions
+            if any(w in p_low for w in ["sign in", "login", "log in"]) and any(w in p_low for w in ["portal", "myupes"]):
+                actions.append({"agent": "browser", "action": "login", "params": {}})
+                return actions
+            has_notepad = "notepad" in p_low or any(w in p_low for w in ["type", "write", "save as"])
+            has_explorer = any(w in p_low for w in ["explorer", "folder", "downloads", "directory"])
             if has_notepad:
                 actions.append({"agent": "notepad", "action": "open", "params": {}})
             if has_explorer:

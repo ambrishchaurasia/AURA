@@ -574,8 +574,15 @@ Agent `notepad` supports:
         if window is None:
             return self._result("failure", "type", "Notepad is not running", start)
 
-        # Focus the window
-        window_manager.focus_window(window)
+        # Focus the window and ensure it is in the foreground
+        import win32gui
+        for _ in range(6):
+            window_manager.focus_window(window)
+            time.sleep(0.1)
+            fore = win32gui.GetForegroundWindow()
+            title = (win32gui.GetWindowText(fore) or "").lower()
+            if "notepad" in title:
+                break
 
         # Find the editor via resolver crawling
         editor, tier = self._find_editor(window)

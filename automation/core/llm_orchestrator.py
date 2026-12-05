@@ -64,6 +64,14 @@ CHRONOLOGICAL STEP FLOW & CONTEXT RULES:
      - `create_folder`: `{{"folder_name": "<name>", "path": "<optional_path>"}}`
      - `create_file`: `{{"file_name": "<name>", "content": "<optional_content>", "path": "<optional_path>"}}`
 
+5. AI Content Generation Rule:
+   - When the user asks to write/compose an essay, article, story, poem, letter, or notes (e.g. "write an essay on monkeys using ai", "write a poem about rivers", "write an essay on artificial intelligence"):
+     YOU (the AI orchestrator) MUST directly generate and compose the full, high-quality, multi-paragraph text in the "text" parameter of notepad's "type" action!
+     NEVER hallucinate non-existent actions like "answer_question" or imaginary tools.
+     NEVER use placeholder variables like {{{{step_2.answer}}}}.
+     NEVER type the literal instruction "an essay on monkeys".
+     Always output the full text directly in: {{"agent": "notepad", "action": "type", "params": {{"text": "<complete composed essay/text>"}}}}.
+
 EXAMPLE 1:
 User: "open notepad write hello world and save text document named hello in documents"
 Response JSON:
@@ -86,6 +94,18 @@ Response JSON:
     {{ "agent": "explorer", "action": "open_item", "params": {{ "filename": "hello.txt" }} }},
     {{ "agent": "notepad", "action": "type", "params": {{ "text": "\\nUpdated content." }} }},
     {{ "agent": "notepad", "action": "save", "params": {{}} }}
+  ]
+}}
+
+EXAMPLE 3:
+User: "in notepad write an essay on monkeys using ai and save in downloads"
+Response JSON:
+{{
+  "message": "Opening Notepad, composing an essay on monkeys, typing it, and saving to Downloads.",
+  "actions": [
+    {{ "agent": "notepad", "action": "open", "params": {{}} }},
+    {{ "agent": "notepad", "action": "type", "params": {{ "text": "Monkeys: Intelligent and Adaptable Primates\\n\\nMonkeys are among the most dynamic, intelligent, and socially intricate mammals in the animal kingdom. Inhabiting tropical forests, savannas, and highlands across Asia, Africa, and the Americas, they are broadly divided into New World and Old World species.\\n\\nNew World monkeys, native to the Americas, are famous for their prehensile tails which function as a fifth limb for grasping tree branches. Old World monkeys, found across Africa and Asia, have non-prehensile tails, downward-pointing nostrils, and cheek pouches for gathering food. Both groups demonstrate complex social structures within their troops, relying on expressive vocalizations, facial cues, and mutual grooming to maintain social harmony.\\n\\nMonkeys play an indispensable ecological role as seed dispersers, contributing directly to the regeneration and biodiversity of forest ecosystems. Preserving their natural habitats against deforestation is essential for the future of global wildlife." }} }},
+    {{ "agent": "notepad", "action": "save_as", "params": {{ "filename": "monkeys.txt", "path": "Downloads" }} }}
   ]
 }}
 

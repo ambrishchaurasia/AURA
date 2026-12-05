@@ -18,3 +18,4 @@ faster-whisper>=1.0.0
 sounddevice>=0.4.6
 pystray>=0.19.5
 kokoro-onnx>=0.4.9
+pywebview>=5.0.0

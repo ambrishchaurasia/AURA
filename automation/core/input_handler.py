@@ -196,7 +196,17 @@ def _type_via_clipboard(text: str) -> bool:
     try:
         import pyperclip
         import pyautogui
+        import win32gui
         pyautogui.FAILSAFE = False
+
+        # Safety: verify foreground window — never paste into browser or IDE
+        fore = win32gui.GetForegroundWindow()
+        title = (win32gui.GetWindowText(fore) or "").lower()
+        cls = (win32gui.GetClassName(fore) or "").lower()
+        unsafe_keywords = ["chrome", "edge", "firefox", "brave", "visual studio", "vs code"]
+        if any(k in title or k in cls for k in unsafe_keywords) and "notepad" not in title and "explorer" not in title:
+            print(f"[InputHandler] Blocked paste into unsafe foreground window: '{title}'")
+            return False
 
         old_clip = None
         try:
@@ -205,7 +215,7 @@ def _type_via_clipboard(text: str) -> bool:
             pass
 
         pyperclip.copy(text)
-        time.sleep(0.05)
+        time.sleep(0.06)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.15)
 

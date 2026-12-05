@@ -241,3 +241,78 @@ def list_attendance_options(page) -> dict:
     options = _run(page, lambda reader: reader.options())
     text = '\n'.join(f"{key}: {'; '.join(values) or '(none offered)'}" for key, values in options.items())
     return {**options, 'source_url': PORTAL_URL, 'text': text}
+
+
+SUMMARY_SNAPSHOT_JS = r'''root => {
+  const text = e => e ? e.innerText.trim() : '';
+  const widget = root.querySelector('app-attendance-summary');
+  if (!widget) return {found: false, rows: []};
+  const rows = Array.from(widget.querySelectorAll('.attendance-warpper .row')).map(row => {
+    const course = text(row.querySelector('.attndnce-mod'));
+    const pct = text(row.querySelector('.percentage-text'));
+    const bar = row.querySelector('kendo-progressbar');
+    const val = bar ? bar.getAttribute('aria-valuenow') : null;
+    const selected = row.querySelector('.k-selected');
+    const bg = selected ? (selected.style.background || selected.style.backgroundColor || '') : '';
+    return {course, pct, val, bg};
+  }).filter(r => r.course);
+  return {found: true, rows};
+}'''
+
+
+def _summary_status(bg: str) -> str:
+    if '255, 84, 84' in bg:
+        return 'Critical'
+    if '253, 153, 1' in bg:
+        return 'Need Attention'
+    if '40, 167, 69' in bg:
+        return 'Ok'
+    return ''
+
+
+def read_attendance_summary(page) -> dict:
+    """Reads all-course attendance percentages directly from the MyUPES home dashboard widget."""
+    portal_session.route(page, portal_session.DASHBOARD_ROUTE)
+    try:
+        root = page.locator('main')
+        if root.count() != 1:
+            raise PortalError('The home dashboard is unavailable.')
+        try:
+            page.locator('app-attendance-summary .attndnce-mod').first.wait_for(state='visible', timeout=15000)
+        except Exception:
+            pass
+        previous = None
+        snap = None
+        for _ in range(20):
+            current = root.evaluate(SUMMARY_SNAPSHOT_JS)
+            if current == previous and current.get('found') and current.get('rows'):
+                snap = current
+                break
+            previous = current
+            page.wait_for_timeout(150)
+        if not snap or not snap.get('rows'):
+            raise PortalError('Attendance summary widget could not be read from the home dashboard.')
+        records = []
+        for r in snap['rows']:
+            raw_pct = r.get('pct') or (f"{r['val']}%" if r.get('val') is not None else '')
+            pct_num = percentage(raw_pct) if raw_pct else None
+            records.append({
+                'course': ' '.join(r['course'].split()),
+                'percentage': pct_num,
+                'display_percentage': f"{pct_num:g}%" if pct_num is not None else raw_pct,
+                'status': _summary_status(r.get('bg', '')),
+            })
+        lines = ['Attendance Summary']
+        for rec in records:
+            tag = f" ({rec['status']})" if rec['status'] and rec['status'] != 'Ok' else ''
+            lines.append(f"• {rec['display_percentage']} — {rec['course']}{tag}")
+        return {
+            'records': records,
+            'source_url': 'https://myupes-beta.upes.ac.in' + portal_session.DASHBOARD_ROUTE,
+            'source_kind': 'portal_home_attendance_summary',
+            'text': '\n'.join(lines),
+        }
+    except PortalError:
+        raise
+    except Exception as e:
+        raise PortalError(f'Attendance summary could not be read: {type(e).__name__}') from None

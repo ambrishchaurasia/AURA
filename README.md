@@ -75,9 +75,22 @@ When an agent gains or renames an action, add its phrasings to `commands.py` (an
 
 ---
 
+## Mission Control Dashboard (Multi-Agent Visualizer)
+
+AURA includes a real-time Mission Control Web UI that visualizes the LLM reasoning pipeline and highlights specialized agent squad members in real time as actions execute:
+
+- **Launch via batch file**: Double-click `run_dashboard.bat` (starts the server and opens `http://127.0.0.1:5000`).
+- **Direct browser file**: Open `dashboard/index.html` directly in any browser for standalone interactive simulation mode.
+- **Features**:
+  - **Cognitive Pipeline Breakdown**: Visualizes Intent Parsing -> Chronological Step Plan -> Safety Gate -> Agent Execution.
+  - **Agent Squad Status**: Displays **Dexter** (Notepad), **Vector** (Settings), **Atlas** (Browser), and **Cipher** (File Explorer) with live working animations, speech balloons, tool parameters, and radar pulses.
+  - **Live MCP Telemetry Stream**: Real-time console tracking sub-task durations and execution outputs.
+
+---
+
 ## HTTP API
 
-`python -m automation.api` serves `POST /api/execute` on `http://127.0.0.1:5000`. It drives the desktop, so it is locked down by default:
+`python -m automation.api` serves `POST /api/execute` and the static dashboard on `http://127.0.0.1:5000`. It drives the desktop, so it is locked down by default:
 
 | Variable | Purpose |
 | --- | --- |
