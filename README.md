@@ -1,101 +1,99 @@
 # AURA
 
-Windows desktop and browser automation engine designed for MCP clients (Claude Desktop) and local LLMs.
-
-## Features
-
-### Browser & Ticket Automation
-- [x] Portal login and dashboard navigation via Playwright
-- [x] Automated support ticket creation with dynamic dropdown handling and form submission
-- [x] Web search and opening a site in the default browser (`search`, `open_url`)
-- [x] Answering a question from web search results (`answer_question`)
-
-### Notepad Automation
-- [x] Launch, focus, and direct text input/editing (Win 11 & Classic)
-- [x] File saving workflow with Save-As dialog and overwrite prompt handling
-
-### Windows & System Control
-- [x] Top-level window enumeration, focus, and state control (minimize/maximize)
-- [x] Windows Settings navigation across core system panels
-- [x] Settings control via Windows APIs, each change read back: Bluetooth / Wi-Fi on, off, restart; volume, mute, brightness (set, or turned up / down from the current level), dark mode, power plans, battery, storage, display inspection
-- [x] Settings troubleshooting: network diagnosis, DNS flush, radio restart, Bluetooth device presence, Windows Update check
-- [x] Any other Settings toggle / dropdown / button by name (`read_page`, `set_toggle`, `select_option`, `click`)
-
-### MCP Integration
-- [x] Stdio MCP server exposing 4 tools (`aura_list_windows`, `aura_list_agents`, `aura_get_agent_info`, `aura_execute_action`)
-- [x] Thread-safe Windows COM (MTA) initialization to prevent async worker deadlocks
+**Agentic UI Routing Assistant** — a Windows desktop and browser automation engine controlled via a native Desktop App, Web Dashboard, local Voice (`"Hey Aura"`), small local LLMs, Gemini, or MCP clients like Claude Desktop.
 
 ---
 
-## Roadmap
+## Capabilities by App
 
-- [ ] Local LLM integration (offline inference without cloud APIs)
-- [ ] Expand portal capabilities (attendance, schedule, notices)
-- [ ] File Explorer agent (navigation, file management, search)
+### Browser & MyUPES Portal (`browser`)
+- **Portal Session:** Persistent CDP-attached Chrome/Edge login (`login`, `session_status`, `keep_alive`)
+- **Timetable:** Read MyUPES Academic Timetable with rooms, instructors, and overlap detection (`get_timetable`)
+- **Attendance:** Read all-course percentages from the home dashboard (`get_attendance_summary`) or detailed date-range stats (`get_attendance`, `list_attendance_options`)
+- **Ticketing:** File portal support tickets with automatic department/category mapping (`create_service_request`)
+- **Web:** Open URLs (`open_url`), run web searches (`search`), and answer factual questions from results (`answer_question`)
+
+### Notepad (`notepad`)
+- **Window & Tabs:** Launch, close, open new tabs, and handle existing-vs-new tab clarification (`open`, `new_file`, `close`)
+- **Text Editing:** Foreground-verified typing, AI-generated text/essays, select all, copy, paste, and clear (`type`, `select_all`, `copy`, `paste`, `clear_text`)
+- **Saving:** Save and Save-As with folder targeting (e.g. `Downloads`, `Documents`) and overwrite handling (`save`, `save_as`)
+
+### File Explorer (`explorer`)
+- **Navigation:** Open Explorer, navigate to folders, and close (`open`, `navigate`, `close`)
+- **Search & Inspect:** Context-aware search with partial/ambiguous matching, list items, sort views, get properties, and copy paths (`search`, `open_item`, `list_items`, `sort`, `get_info`, `copy_path`)
+- **File Management:** Create folders/files, select all, copy, paste, and delete (`create_folder`, `create_file`, `select_all`, `copy`, `paste`, `delete`)
+
+### Windows Settings & System (`settings`)
+- **Network & Radios:** Bluetooth & Wi-Fi on/off/restart, Bluetooth device scan/check, Wi-Fi network scan/connect, Airplane mode, network diagnostics, DNS flush
+- **Audio:** Master & per-app volume/mute control, audio output device listing and switching
+- **Display & Power:** Screen brightness, Dark/Light theme, display & refresh-rate inspection/switching, battery status, power plans, sleep/screen timeouts
+- **System & UI Controls:** Storage & system info, Windows Update check, Control Panel tasks, and generic Settings page navigation/toggles/dropdowns/sliders/buttons (`navigate`, `read_page`, `get_toggle`, `set_toggle`, `select_option`, `set_value`, `click`)
+
+### Interfaces & Orchestration
+- **Native Desktop App (`run_desktop.bat` / `desktop_app.py`):** PyWebView window with `"Hey Aura"` voice control auto-started in the background
+- **Web Dashboard (`run_dashboard.bat`):** Football-pitch multi-agent visualizer (`Chhetri`, `Bhutia`, `Chhangte`, `Jhingan`), **Chat / Responses** text panel, and resizable/hideable **Activity** logs
+- **Voice Control (`automation.mcp.voice` / `tray`):** Local Whisper (`faster-whisper`) wake-word/push-to-talk, Kokoro neural TTS, screen-edge glow overlay, and system tray launcher
+- **LLM & MCP Layer:** Model-agnostic planning via Gemini (`LLMOrchestrator`), local `llama.cpp` / Ollama (`slm_client.py`), offline rule fallback (`SimplePlanner`), and MCP server (`aura_list_windows`, `aura_list_agents`, `aura_get_agent_info`, `aura_execute_action`)
 
 ---
 
-## Small local model client
+## Quick Start
 
-`python -m automation.mcp.slm_client "open notepad and type hello"` starts the MCP server over stdio and drives it with a small local model. AURA runs the model itself with a bundled llama.cpp server, started hidden on first use and stopped when AURA exits; nothing else needs to be installed or kept running. The model only answers schema-constrained questions (split the request into steps, pick one action per step, fill in its parameter values), so it cannot produce a malformed tool call. Actions not marked `safe` ask for a `y` first.
+1. **One-time setup** (creates `.venv`, installs dependencies, and downloads local models + voice):
+   ```cmd
+   install.bat
+   ```
+   *(Optional: add `GEMINI_API_KEY=...` in a `.env` file at the repo root for cloud planning).*
+
+2. **Launch as a Desktop App (with Voice auto-started):**
+   Double-click `run_desktop.bat` or run:
+   ```powershell
+   .venv\Scripts\python.exe desktop_app.py
+   ```
+
+3. **Launch Web Dashboard only:**
+   Double-click `run_dashboard.bat` or run:
+   ```powershell
+   .venv\Scripts\python.exe -m automation.api
+   ```
+   Open [http://127.0.0.1:5000](http://127.0.0.1:5000) in your browser (or open `dashboard/index.html` directly for simulation mode).
+
+---
+
+## Small Local Model & Voice
+
+`python -m automation.mcp.slm_client "open notepad and type hello"` starts the MCP server over stdio and drives it with a small local model via bundled `llama.cpp` (started hidden on first use, stopped on exit).
 
 | Variable | Purpose |
 | --- | --- |
-| `AURA_SLM_URL` | Use an OpenAI-compatible server you run yourself instead of the bundled llama.cpp, e.g. `http://127.0.0.1:11434/v1` for Ollama. Default: unset. |
-| `AURA_SLM_MODEL` | Model to use (or pass `--model`). Default: `aura-qwen-0.5b`, the 0.5 GB model fine-tuned for AURA. `install.bat 1.5b` adds `aura-qwen-1.5b` and `install.bat llama` adds the stock `llama3.2-3b`. A path to any GGUF file also works. |
-| `AURA_REPLY_MODEL` | Model that writes sentences (web answers, spoken replies). Default: same as `AURA_SLM_MODEL`. |
+| `AURA_SLM_URL` | Use an OpenAI-compatible server instead of bundled `llama.cpp`, e.g. `http://127.0.0.1:11434/v1` for Ollama. |
+| `AURA_SLM_MODEL` | Default: `aura-qwen-0.5b`. `install.bat 1.5b` adds `aura-qwen-1.5b`; `install.bat llama` adds `llama3.2-3b`. |
+| `AURA_REPLY_MODEL` | Model for spoken replies / web answers. Default: same as `AURA_SLM_MODEL`. |
 
-`python -m automation.mcp.slm_eval [model ...]` scores models on fixed commands without touching the desktop.
-
-### Voice
-
-`install.bat` sets everything up once (Python environment, the llama.cpp runtime, the default model from [Somansh1/aura-models](https://github.com/Somansh1/aura-models), the voice). Then:
-
-- `.venv\Scripts\pythonw.exe -m automation.mcp.tray` runs AURA in the system tray; the menu pauses listening or quits. `python -m automation.mcp.tray --startup on` makes it start with Windows (`off` removes it).
-- `python -m automation.mcp.voice` runs the same loop in a terminal; `--push-to-talk` uses Enter instead of the wake phrase.
-
-Say "hey aura, turn bluetooth off" (or "hey aura", wait for the chime, then the command). When AURA hears its name it plays a soft chord, glows around the screen edge and shows what it heard in a caption at the top of the screen. It speaks the outcome with a local neural voice (Kokoro), and asks "say yes or no" before any action not marked `safe`. Speech is transcribed locally with Whisper (`faster-whisper`).
+### Voice Commands
+- `.venv\Scripts\pythonw.exe -m automation.mcp.tray` — runs in the system tray (`--app` also opens the desktop window; `--startup on|off` toggles start with Windows).
+- `.venv\Scripts\python.exe -m automation.mcp.voice` — runs in a terminal (`--push-to-talk` uses Enter instead of `"Hey Aura"`).
 
 | Variable | Purpose |
 | --- | --- |
 | `AURA_WHISPER_MODEL` | Whisper model size. Default: `base.en`. |
-| `AURA_WHISPER_DEVICE` | `cpu` (default) or `cuda` (needs the cuBLAS/cuDNN DLLs). |
-| `AURA_MIC_THRESHOLD` | Fixed loudness (0-1) that counts as speech. Default: follows the room noise. |
+| `AURA_WHISPER_DEVICE` | `cpu` (default) or `cuda`. |
+| `AURA_MIC_THRESHOLD` | Fixed loudness (0–1) for speech detection. Default: adaptive room noise. |
 | `AURA_VOICE` | Kokoro voice name. Default: `af_heart`. |
 
-### Fine-tuning a smaller model
-
-`automation/mcp/finetune/` trains a small model on exactly the questions the client asks:
-
-1. `python -m automation.mcp.finetune.make_dataset train.jsonl val.jsonl` generates the data from `commands.py` (phrasings for every action), `replies.py` (agent results as spoken sentences) and the live agent capabilities. `squad_answers.py` adds answer-from-web-text examples built from SQuAD 2.0.
-2. `train.py` (LoRA, one GPU; needs `torch`, `transformers`, `peft`) fine-tunes a base model and saves it merged; `train.pbs` runs it for Qwen2.5 0.5B and 1.5B on a PBS cluster and converts both to GGUF with llama.cpp.
-3. Put the GGUF in `%LOCALAPPDATA%\AURA\models` and score it with `python -m automation.mcp.slm_eval aura-qwen-0.5b` (the name is the start of the file name). `Modelfile` is only for loading it into Ollama.
-
-When an agent gains or renames an action, add its phrasings to `commands.py` (and its result format to `replies.py`) and retrain. The base models are Qwen2.5 Instruct (Apache-2.0).
-
----
-
-## Mission Control Dashboard (Multi-Agent Visualizer)
-
-AURA includes a real-time Mission Control Web UI that visualizes the LLM reasoning pipeline and highlights specialized agent squad members in real time as actions execute:
-
-- **Launch via batch file**: Double-click `run_dashboard.bat` (starts the server and opens `http://127.0.0.1:5000`).
-- **Direct browser file**: Open `dashboard/index.html` directly in any browser for standalone interactive simulation mode.
-- **Features**:
-  - **Cognitive Pipeline Breakdown**: Visualizes Intent Parsing -> Chronological Step Plan -> Safety Gate -> Agent Execution.
-  - **Agent Squad Status**: Displays **Dexter** (Notepad), **Vector** (Settings), **Atlas** (Browser), and **Cipher** (File Explorer) with live working animations, speech balloons, tool parameters, and radar pulses.
-  - **Live MCP Telemetry Stream**: Real-time console tracking sub-task durations and execution outputs.
+### Fine-tuning
+`automation/mcp/finetune/` generates training data (`make_dataset.py` from `commands.py`, `replies.py`, and `squad_answers.py`), fine-tunes Qwen2.5 Instruct with LoRA (`train.py` / `train.pbs`), and scores GGUF models with `python -m automation.mcp.slm_eval`.
 
 ---
 
 ## HTTP API
 
-`python -m automation.api` serves `POST /api/execute` and the static dashboard on `http://127.0.0.1:5000`. It drives the desktop, so it is locked down by default:
+`python -m automation.api` serves `POST /api/execute`, `GET/POST /api/voice`, and the dashboard on `http://127.0.0.1:5000`.
 
 | Variable | Purpose |
 | --- | --- |
-| `AURA_API_TOKEN` | Shared secret every request must send in the `X-AURA-Token` header (401 otherwise). If unset, a random token is generated and printed at startup. |
-| `AURA_ALLOWED_ORIGINS` | Comma-separated front-end origins allowed by CORS, e.g. `http://localhost:5173`. Default: none (same-origin only). |
+| `AURA_API_TOKEN` | Shared secret sent in `X-AURA-Token` header. Default: `aura-demo`. |
+| `AURA_ALLOWED_ORIGINS` | Comma-separated CORS origins. Default: `http://127.0.0.1:5000,http://localhost:5000,null`. |
 
 Flask debug mode is off unless `AURA_DEBUG=1`.
 
@@ -109,10 +107,12 @@ Add to `%APPDATA%\Claude\claude_desktop_config.json`:
 {
   "mcpServers": {
     "aura": {
-      "command": "E:\\mycodes\\AURA\\automation\\venv\\Scripts\\python.exe",
+      "command": "E:\\mycodes\\AURA\\.venv\\Scripts\\python.exe",
       "args": [
-        "E:\\mycodes\\AURA\\mcp_wrapper.py"
-      ]
+        "-m",
+        "automation.mcp"
+      ],
+      "cwd": "E:\\mycodes\\AURA"
     }
   }
 }
