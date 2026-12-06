@@ -649,6 +649,45 @@
       border-color: rgba(255, 69, 58, .35)
     }
 
+    .hist-item.clarify {
+      border-color: rgba(255, 159, 10, .45)
+    }
+
+    .clarify-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px
+    }
+
+    .clarify-btn {
+      background: rgba(255, 159, 10, .14);
+      border: 1px solid rgba(255, 159, 10, .4);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 9px;
+      border-radius: 10px;
+      text-align: left;
+      transition: background .15s, border-color .15s
+    }
+
+    .clarify-btn:hover {
+      background: rgba(255, 159, 10, .25);
+      border-color: rgba(255, 159, 10, .7)
+    }
+
+    .clarify-btn.cancel {
+      background: transparent;
+      border-color: var(--line);
+      color: var(--muted)
+    }
+
+    .clarify-btn.cancel:hover {
+      background: var(--chip);
+      color: var(--text)
+    }
+
     .hist-q-row {
       display: flex;
       align-items: flex-start;
@@ -996,6 +1035,7 @@
     const ZONE_POS = { notepad: { x: .34, y: .3 }, settings: { x: .66, y: .3 }, browser: { x: .34, y: .56 }, explorer: { x: .66, y: .56 } };
     const $ = id => document.getElementById(id);
     let running = false, totalLogEntries = 0, unreadLogs = 0, savedLogHeight = 110;
+    let pendingClarification = null;
     let historyItems = JSON.parse(localStorage.getItem('aura_history') || '[]');
 
     function pgSize() { const p = $('playground'); return { w: p.clientWidth, h: p.clientHeight } }
@@ -1132,8 +1172,15 @@
         area.innerHTML = '<div class="hist-empty" id="histEmpty">Ask a question or run a task — your prompt and final output appear here.</div>';
         return;
       }
-      area.innerHTML = historyItems.map((item, i) => `
-    <div class="hist-item${item.isError ? ' error' : ''}">
+      area.innerHTML = historyItems.map((item, i) => {
+        const opts = item.clarification?.options || [];
+        const optsHtml = opts.length ? `
+      <div class="clarify-options">
+        ${opts.map(o => `<button class="clarify-btn" data-opt-idx="${escHtml(o.index)}">${escHtml(o.index)}. ${escHtml(o.name || o.path || 'Option')}${o.folder ? ` (${escHtml(o.folder)})` : ''}</button>`).join('')}
+        <button class="clarify-btn cancel" data-opt-cancel="1">Cancel</button>
+      </div>` : '';
+        return `
+    <div class="hist-item${item.isError ? ' error' : ''}${item.isClarify ? ' clarify' : ''}">
       <div class="hist-q-row">
         <span class="hist-q" title="${escHtml(item.prompt)}">${escHtml(item.prompt)}</span>
         <span class="hist-meta">
@@ -1142,21 +1189,42 @@
         </span>
       </div>
       <div class="hist-a">${escHtml(item.text)}</div>
-    </div>`).join('');
+      ${optsHtml}
+    </div>`;
+      }).join('');
       area.querySelectorAll('.hist-copy').forEach(btn => btn.addEventListener('click', () => {
         const entry = historyItems[Number(btn.dataset.idx)];
         if (!entry) return;
         navigator.clipboard?.writeText(entry.text).then(() => { btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy', 1200) }).catch(() => { });
       }));
+      area.querySelectorAll('.clarify-btn[data-opt-idx]').forEach(btn => btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.optIdx);
+        run(String(idx), { clarificationReply: true, optionIndex: idx });
+      }));
+      area.querySelectorAll('.clarify-btn[data-opt-cancel]').forEach(btn => btn.addEventListener('click', () => {
+        run('cancel', { clarificationCancel: true });
+      }));
       area.scrollTop = area.scrollHeight;
     }
 
-    function addHistory(prompt, text, isError = false) {
+    function addHistory(prompt, text, isError = false, clarification = null) {
       const t = new Date();
       const time = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-      historyItems.push({ prompt, text: text || 'Done.', time, isError });
+      historyItems.forEach(item => { item.clarification = null; item.isClarify = false; });
+      historyItems.push({
+        prompt,
+        text: text || 'Done.',
+        time,
+        isError,
+        isClarify: Boolean(clarification),
+        clarification
+      });
       if (historyItems.length > 20) historyItems = historyItems.slice(-20);
-      try { localStorage.setItem('aura_history', JSON.stringify(historyItems)) } catch { }
+      try {
+        localStorage.setItem('aura_history', JSON.stringify(
+          historyItems.map(({ clarification: _c, isClarify: _ic, ...rest }) => rest)
+        ));
+      } catch { }
       renderHistory();
     }
 
@@ -1233,9 +1301,9 @@
     const delay = ms => new Promise(r => setTimeout(r, ms));
     const RUN_HTML = '<span>Run</span><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21"/></svg>';
 
-    async function run(prompt) {
+    async function run(prompt, opts = {}) {
       if (running) return;
-      running = true; $('cmd').blur();
+      running = true; $('cmd').blur(); $('cmd').value = '';
       const btn = $('btnRun'); btn.disabled = true; btn.innerHTML = '<span>Running…</span>';
       resetPipe(); resetAgents();
       KEYS.forEach(k => { standIdle(k); setBubble(k, '', false); setPos(k, HOME[k].x, HOME[k].y); $(`zone-${k}`).classList.remove('active') });
@@ -1245,48 +1313,65 @@
       log('SYS', live ? 'Backend connected. Running live.' : 'Backend offline. Running simulation.', live ? '#30d158' : '#ff9f0a');
       await delay(300); setPipe(1, 'Understanding your goal'); await delay(450);
 
-      let steps = [], backendData = null;
+      let steps = [], backendData = null, isClarify = false, isCancelled = false;
       if (live) {
         setPipe(2, 'Asking the backend for a plan');
         try {
           const token = localStorage.getItem('aura_token') || 'aura-demo';
-          const res = await fetch(`${API_BASE}/api/execute`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AURA-Token': token }, body: JSON.stringify({ prompt }) });
+          const reqBody = { prompt };
+          if (opts.clarificationReply) reqBody.clarification_reply = true;
+          if (opts.optionIndex !== undefined && opts.optionIndex !== null) reqBody.option_index = opts.optionIndex;
+          if (opts.clarificationCancel) reqBody.clarification_cancel = true;
+          const res = await fetch(`${API_BASE}/api/execute`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AURA-Token': token }, body: JSON.stringify(reqBody) });
           if (res.status === 401) {
             const t = window.prompt('Enter AURA_API_TOKEN (shown in terminal):');
             if (t) localStorage.setItem('aura_token', t.trim());
             running = false; btn.disabled = false; btn.innerHTML = RUN_HTML;
-            return run(prompt);
+            return run(prompt, opts);
           }
           backendData = await res.json();
           const rawSteps = backendData.steps || [];
           steps = rawSteps.map(s => ({ agent: s.agent, action: `${s.action}()`, status: s.details || s.action, ms: Math.max(s.duration_ms || 800, 400), real: true, result: s.status }));
           log('SYS', `Backend: ${backendData.status}, ${steps.length} steps`);
-          const INFO_ACTIONS = new Set(['get_timetable', 'get_attendance', 'get_attendance_summary', 'list_attendance_options', 'answer_question', 'session_status']);
+          const INFO_ACTIONS = new Set([
+            'get_info', 'list_items', 'search', 'copy_path',
+            'get_timetable', 'get_attendance', 'get_attendance_summary', 'list_attendance_options', 'answer_question', 'session_status',
+            'get_bluetooth', 'find_bluetooth_device', 'get_wifi', 'list_wifi_networks', 'diagnose_network',
+            'get_volume', 'list_app_volumes', 'list_audio_devices', 'get_brightness', 'get_theme',
+            'inspect_displays', 'preview_refresh_rate', 'preview_exact_refresh_rate',
+            'get_battery', 'list_power_plans', 'get_power_timeouts', 'list_control_panel_tasks',
+            'storage_status', 'system_info', 'read_page', 'get_toggle'
+          ]);
+          const clarifyStep = rawSteps.find(s => s.status === 'needs_clarification');
+          isClarify = backendData.status === 'NEEDS_CLARIFICATION' || Boolean(clarifyStep);
+          isCancelled = backendData.status === 'CANCELLED';
           const failedStep = rawSteps.find(s => s.status === 'failure');
           const infoSteps = rawSteps.filter(s => INFO_ACTIONS.has(s.action) && s.details);
           let histText = '';
-          if (failedStep) {
+          if (isClarify) {
+            histText = clarifyStep?.details || backendData.clarification?.question || backendData.message || 'Please clarify.';
+          } else if (failedStep) {
             histText = failedStep.details || backendData.message || 'Task failed.';
           } else if (infoSteps.length) {
             histText = infoSteps.map(s => s.details).join('\n\n');
           } else {
             const lastDetail = [...rawSteps].reverse().find(s => s.details)?.details;
-            histText = backendData.message || lastDetail || 'Done.';
+            histText = lastDetail || backendData.message || 'Done.';
           }
           const hasFail = backendData.status === 'FAILED' || backendData.status === 'error' || Boolean(failedStep);
-          addHistory(prompt, histText, hasFail);
+          addHistory(prompt, histText, hasFail, isClarify ? (backendData.clarification || { options: [] }) : null);
         } catch (err) {
           log('SYS', `Backend error: ${err.message}. Using simulation.`, '#ff453a');
           addHistory(prompt, `Backend error: ${err.message}`, true);
         }
       }
-      if (!steps.length) {
+      if (!steps.length && !live) {
         steps = plan(prompt).map(s => ({ ...s, real: false }));
         log('SYS', `Simulating ${steps.length} steps`);
-        if (!live) addHistory(prompt, 'Simulation mode — start the backend (.venv\\Scripts\\python.exe -m automation.api) to see live results here.');
+        addHistory(prompt, 'Simulation mode — start the backend (.venv\\Scripts\\python.exe -m automation.api) to see live results here.');
       }
 
-      setPipe(2, `${steps.length} step${steps.length > 1 ? 's' : ''} planned`); await delay(350);
+      setPipe(2, `${steps.length} step${steps.length !== 1 ? 's' : ''} planned`); await delay(350);
       setPipe(3, live ? 'Verified by server' : 'Checked'); await delay(300);
       setPipe(4, 'Agents on the move');
 
@@ -1302,8 +1387,13 @@
         const wait = s.real ? Math.max(s.ms, 400) : s.ms + Math.random() * 300;
         await delay(wait);
         const outcome = s.result || 'success';
-        setAgentRow(s.agent, outcome === 'success' ? 'done' : 'error', `${outcome === 'success' ? 'Done' : outcome} in ${Math.round(wait)} ms`);
-        log(pl.name, `${s.status.slice(0, 50)} (${Math.round(wait)} ms)`, pl.color);
+        if (outcome === 'needs_clarification') {
+          setAgentRow(s.agent, 'working', 'Waiting for your choice');
+          log(pl.name, s.status, '#ff9f0a');
+        } else {
+          setAgentRow(s.agent, outcome === 'success' ? 'done' : 'error', `${outcome === 'success' ? 'Done' : outcome} in ${Math.round(wait)} ms`);
+          log(pl.name, `${s.status.slice(0, 180)} (${Math.round(wait)} ms)`, pl.color);
+        }
         setBubble(s.agent, '', false);
         if (steps[index + 1]?.agent === s.agent) continue;
         await walkTo(s.agent, HOME[s.agent].x, HOME[s.agent].y);
@@ -1312,7 +1402,23 @@
       }
       await delay(700);
       KEYS.forEach(standIdle);
-      setPipe(5, 'All tasks finished'); log('SYS', 'All tasks finished', '#30d158');
+      if (isClarify) {
+        pendingClarification = backendData?.clarification || { options: [] };
+        setPipe(4, 'Waiting for your reply');
+        log('SYS', 'Waiting for your choice (reply 1, 2, name, or cancel)', '#ff9f0a');
+        $('cmd').placeholder = "Reply with 1, 2, name, or 'cancel'…";
+        $('cmd').focus();
+      } else {
+        pendingClarification = null;
+        $('cmd').placeholder = 'Give AURA a goal';
+        if (isCancelled) {
+          setPipe(5, 'Cancelled');
+          log('SYS', 'Task cancelled', '#ff9f0a');
+        } else {
+          setPipe(5, 'All tasks finished');
+          log('SYS', 'All tasks finished', '#30d158');
+        }
+      }
       btn.disabled = false; btn.innerHTML = RUN_HTML; running = false;
     }
 

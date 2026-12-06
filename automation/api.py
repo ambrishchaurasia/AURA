@@ -1,7 +1,9 @@
 import atexit
 import hmac
+import json
 import os
 import pathlib
+import re
 import secrets
 import subprocess
 import sys
@@ -48,13 +50,137 @@ except ValueError as e:
     print(f"Failed to initialize LLM Orchestrator: {e}")
     planner = None
 
+_clarification_lock = threading.Lock()
+_pending_clarification = None
+
+
+def _format_step_details(result: dict) -> str:
+    """Return human-readable details from a step result, falling back to structured data."""
+    details = str(result.get("details") or "").strip()
+    if details:
+        return details
+    data = result.get("data")
+    if not data:
+        return ""
+    if isinstance(data, dict):
+        if "answer" in data and data["answer"]:
+            return str(data["answer"])
+        if "message" in data and data["message"]:
+            return str(data["message"])
+    try:
+        return json.dumps(data, indent=2, ensure_ascii=False)
+    except Exception:
+        return str(data)
+
+
+def _resolve_vars(val, step_outputs: dict):
+    if isinstance(val, dict):
+        return {k: _resolve_vars(v, step_outputs) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_resolve_vars(v, step_outputs) for v in val]
+    if isinstance(val, str) and "{{" in val:
+        pattern = r"\{\{step_(\d+)(?:\.([a-zA-Z0-9_]+))?\}\}"
+
+        def repl(match):
+            s_id = int(match.group(1))
+            field = match.group(2) or "details"
+            if s_id in step_outputs:
+                res_obj = step_outputs[s_id]
+                return str(res_obj.get(field, res_obj.get("details", "")))
+            return match.group(0)
+
+        return re.sub(pattern, repl, val)
+    return val
+
+
+def _execute_actions(actions: list, step_outputs: dict | None = None, start_idx: int = 1):
+    """Execute a sequence of planned actions, pausing on failure or clarification."""
+    global _pending_clarification
+    steps_results = []
+    if step_outputs is None:
+        step_outputs = {}
+    task_status = "COMPLETED"
+    clarification = None
+
+    for offset, act in enumerate(actions):
+        idx = start_idx + offset
+        agent_name = act.get("agent", "unknown")
+        action_name = act.get("action")
+        raw_params = act.get("params", {})
+        params = _resolve_vars(raw_params, step_outputs)
+
+        print(f"  [Step {idx}] {agent_name} -> {action_name} {params}")
+
+        agent = registry.get_agent(agent_name)
+        if agent:
+            result = agent.execute(action_name, params)
+        else:
+            result = {
+                "status": "failure",
+                "action": action_name,
+                "details": f"Unknown agent: {agent_name}",
+                "duration_ms": 0,
+            }
+
+        details = _format_step_details(result)
+        step_outputs[idx] = result
+        if "answer" not in result and details:
+            result["answer"] = details
+
+        step_data = result.get("data") or {}
+        steps_results.append({
+            "step": idx,
+            "agent": agent_name,
+            "action": action_name,
+            "params": params,
+            "status": result.get("status"),
+            "details": details,
+            "data": step_data,
+            "duration_ms": result.get("duration_ms", 0),
+        })
+
+        if result.get("status") == "needs_clarification":
+            options = step_data.get("options") or []
+            with _clarification_lock:
+                _pending_clarification = {
+                    "agent": agent_name,
+                    "action": action_name,
+                    "question": details,
+                    "options": options,
+                    "remaining_actions": list(actions[offset + 1:]),
+                    "step_outputs": step_outputs,
+                    "step_idx": idx,
+                }
+            task_status = "NEEDS_CLARIFICATION"
+            clarification = {
+                "agent": agent_name,
+                "question": details,
+                "options": options,
+            }
+            break
+
+        if result.get("status") == "failure":
+            task_status = "FAILED"
+            break
+
+    return steps_results, task_status, clarification
+
+
+def _is_cancel_reply(text: str) -> bool:
+    from automation.agents.explorer_search import _CANCEL_WORDS
+    cleaned = re.sub(r"[^\w\s.\-]", " ", (text or "").lower()).strip()
+    tokens = [t for t in cleaned.split() if t]
+    return cleaned in _CANCEL_WORDS or (len(tokens) <= 2 and any(t in _CANCEL_WORDS for t in tokens))
+
+
 @app.route("/api/execute", methods=["POST"])
 def execute_prompt():
+    global _pending_clarification
     data = request.json
     if not data or "prompt" not in data:
         return jsonify({"error": "No prompt provided"}), 400
 
-    prompt = data["prompt"]
+    prompt = str(data["prompt"]).strip()
     print(f"\n[API] Received prompt: {prompt}")
 
     if not planner:
@@ -63,6 +189,71 @@ def execute_prompt():
             "message": "LLM Orchestrator is offline. Missing API Key?",
             "steps": []
         }), 500
+
+    # Check if we are awaiting a user clarification reply (e.g. "1", "2", or file name)
+    with _clarification_lock:
+        pending = _pending_clarification
+        _pending_clarification = None
+
+    if pending is not None:
+        if data.get("clarification_cancel") or _is_cancel_reply(prompt):
+            return jsonify({
+                "status": "CANCELLED",
+                "prompt": prompt,
+                "steps": [],
+                "message": "Cancelled."
+            })
+
+        from automation.agents.explorer_search import resolve_choice
+        options = pending.get("options") or []
+        picked = None
+        if data.get("option_index") is not None:
+            try:
+                opt_idx = int(data["option_index"])
+                picked = next((o for o in options if o.get("index") == opt_idx), None)
+            except (TypeError, ValueError):
+                picked = None
+        if picked is None:
+            picked = resolve_choice(prompt, options)
+
+        if picked is not None:
+            follow_action = picked.get("action") or "open_item"
+            follow_params = picked.get("params") if isinstance(picked.get("params"), dict) else {"filename": picked["path"]}
+            resume_actions = [{"agent": pending["agent"], "action": follow_action, "params": follow_params}] + list(pending.get("remaining_actions") or [])
+            steps_results, task_status, clarification = _execute_actions(
+                resume_actions,
+                step_outputs=pending.get("step_outputs") or {},
+                start_idx=pending.get("step_idx", 1),
+            )
+            reply_msg = clarification["question"] if clarification else (
+                next((s["details"] for s in reversed(steps_results) if s.get("details")), "Done.")
+            )
+            payload = {
+                "status": task_status,
+                "prompt": prompt,
+                "steps": steps_results,
+                "message": reply_msg,
+            }
+            if clarification:
+                payload["clarification"] = clarification
+            return jsonify(payload)
+
+        # Short unrecognized answer (e.g. "3" when 2 options exist): re-ask instead of sending to LLM
+        if data.get("clarification_reply") or (len(prompt.split()) <= 2 and len(prompt) <= 20):
+            with _clarification_lock:
+                _pending_clarification = pending
+            reask = f"Please reply with 1-{len(options)}, an option name, or 'cancel'.\n{pending['question']}"
+            return jsonify({
+                "status": "NEEDS_CLARIFICATION",
+                "prompt": prompt,
+                "steps": [],
+                "message": reask,
+                "clarification": {
+                    "agent": pending["agent"],
+                    "question": pending["question"],
+                    "options": options,
+                },
+            })
 
     # 1. Parse actions via LLM
     actions = []
@@ -89,71 +280,19 @@ def execute_prompt():
         })
 
     # 2. Execute actions
-    import re
-    steps_results = []
-    step_outputs = {}
-    task_status = "COMPLETED"
-    
-    def resolve_vars(val):
-        if isinstance(val, dict):
-            return {k: resolve_vars(v) for k, v in val.items()}
-        elif isinstance(val, list):
-            return [resolve_vars(v) for v in val]
-        elif isinstance(val, str) and "{{" in val:
-            pattern = r"\{\{step_(\d+)(?:\.([a-zA-Z0-9_]+))?\}\}"
-            def repl(match):
-                s_id = int(match.group(1))
-                field = match.group(2) or "details"
-                if s_id in step_outputs:
-                    res_obj = step_outputs[s_id]
-                    return str(res_obj.get(field, res_obj.get("details", "")))
-                return match.group(0)
-            return re.sub(pattern, repl, val)
-        return val
+    steps_results, task_status, clarification = _execute_actions(actions)
+    if clarification:
+        message = clarification["question"]
 
-    for idx, act in enumerate(actions, 1):
-        agent_name = act.get("agent", "unknown")
-        action_name = act.get("action")
-        raw_params = act.get("params", {})
-        params = resolve_vars(raw_params)
-
-        print(f"  [Step {idx}] {agent_name} -> {action_name} {params}")
-        
-        agent = registry.get_agent(agent_name)
-        if agent:
-            result = agent.execute(action_name, params)
-        else:
-            result = {
-                "status": "failure",
-                "action": action_name,
-                "details": f"Unknown agent: {agent_name}",
-                "duration_ms": 0
-            }
-
-        step_outputs[idx] = result
-        if "answer" not in result and "details" in result:
-            result["answer"] = result["details"]
-
-        steps_results.append({
-            "step": idx,
-            "agent": agent_name,
-            "action": action_name,
-            "params": params,
-            "status": result.get("status"),
-            "details": result.get("details", ""),
-            "duration_ms": result.get("duration_ms", 0)
-        })
-
-        if result.get("status") == "failure":
-            task_status = "FAILED"
-            break
-
-    return jsonify({
+    payload = {
         "status": task_status,
         "prompt": prompt,
         "steps": steps_results,
         "message": message
-    })
+    }
+    if clarification:
+        payload["clarification"] = clarification
+    return jsonify(payload)
 
 
 # ── Voice Control Subprocess Manager ─────────────────────────────────────────
